@@ -106,6 +106,12 @@ def reset_rate_limiter() -> None:
 
 
 def rate_limit(request: Request, x_api_key: str | None = Header(default=None)) -> None:
-    """Apply the shared rate limit, keyed by API key when present else client IP."""
-    caller = x_api_key or (request.client.host if request.client else "unknown")
+    """Apply the shared rate limit, keyed by a configured API key, else client IP.
+
+    An unrecognised key falls back to the IP. Keying on whatever header the caller
+    sends would give every made-up key a fresh budget (open mode, keyless /sim) and
+    grow the caller table without bound.
+    """
+    ip = request.client.host if request.client else "unknown"
+    caller = x_api_key if x_api_key in config.INGRESS_API_KEYS else ip
     _limiter.check(caller, config.RATE_LIMIT_REQUESTS, config.RATE_LIMIT_WINDOW_S)

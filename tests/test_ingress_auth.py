@@ -65,6 +65,15 @@ def test_rate_limit_trips_after_budget(client, monkeypatch):
     assert codes[3] == 429
 
 
+def test_made_up_keys_share_the_ip_budget(client, monkeypatch):
+    # Rotating junk X-API-Key values must not mint a fresh budget per request.
+    monkeypatch.setattr(config, "INGRESS_API_KEYS", set())
+    monkeypatch.setattr(config, "RATE_LIMIT_REQUESTS", 3)
+    security.reset_rate_limiter()
+    codes = [_analyze(client, **{"X-API-Key": f"junk{i}"}).status_code for i in range(4)]
+    assert codes == [200, 200, 200, 429]
+
+
 def test_auth_runs_before_rate_limit(client, monkeypatch):
     # A caller with no key is rejected at auth even past the request budget — a
     # bad caller never consumes the limiter's allowance.

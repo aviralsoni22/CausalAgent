@@ -176,6 +176,21 @@ def log_causal_run(state: CausalGraphState) -> bool:
     return True
 
 
+def log_eval_run(suite: str, params: dict, metrics: dict) -> bool:
+    """Log one evaluation run (benchmark, live-AI eval) to MLflow. No-op when off."""
+    if not config.mlflow_enabled():
+        return False
+    import mlflow
+
+    mlflow.set_tracking_uri(resolve_tracking_uri(config.MLFLOW_TRACKING_URI))
+    mlflow.set_experiment(f"{config.MLFLOW_EXPERIMENT}-{suite}")
+    with mlflow.start_run(run_name=suite):
+        mlflow.set_tags({"model": config.ANTHROPIC_MODEL})
+        mlflow.log_params(params)
+        mlflow.log_metrics({k: float(v) for k, v in metrics.items()})
+    return True
+
+
 def run_config(state: CausalGraphState, node: str) -> dict:
     """LangChain run config tagging this LLM call with task / node / attempt.
 

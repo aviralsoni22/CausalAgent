@@ -18,3 +18,11 @@ data/*.csv
 docs/decisions
 
 MASTER_PROMPT.md
+
+# Local MLflow file store (MLFLOW_TRACKING_URI default)
+mlruns/
+mlartifacts/
+mlflow.db
+
+# Per-user Claude Code settings
+.claude/settings.local.json

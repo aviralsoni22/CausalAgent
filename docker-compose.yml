@@ -18,7 +18,7 @@ x-app-env: &app-env
   # Pass through from the host env / .env; required by the worker (and api on
   # the synchronous path). Left empty if unset — the LLM factory fails loudly.
   ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
-  ANTHROPIC_MODEL: "${ANTHROPIC_MODEL:-claude-sonnet-4-5}"
+  ANTHROPIC_MODEL: "${ANTHROPIC_MODEL:-claude-opus-5-5}"
 
 services:
   redis:
@@ -28,8 +28,9 @@ services:
     image: redis:7-alpine
     container_name: causal_redis
     ports:
-      # Expose Redis on the host so the API worker can connect via localhost:6379
-      - "6379:6379"
+      # Loopback only: an open, unauthenticated broker would let anyone on the
+      # network enqueue tasks directly, bypassing the ingress key + rate limit.
+      - "127.0.0.1:6379:6379"
 
   postgres:
     # PostgreSQL provides durable relational storage for future persistent data
@@ -43,8 +44,9 @@ services:
       POSTGRES_PASSWORD: password
       POSTGRES_DB: enterprise_dw
     ports:
-      # Expose Postgres to the host machine for local access and debugging
-      - "5432:5432"
+      # Loopback only (dev credentials). POSTGRES_HOST_PORT moves the host side
+      # if a native Postgres already owns 5432; point DB_PORT at the same value.
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       # Persist database data across restarts and container recreations
       - pgdata:/var/lib/postgresql/data
@@ -68,11 +70,12 @@ services:
       - --kafka-addr=INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:19092
       - --advertise-kafka-addr=INTERNAL://redpanda:29092,EXTERNAL://localhost:19092
     ports:
-      - "19092:19092"
+      - "127.0.0.1:19092:19092"
 
   r_sandbox:
-    # Isolated polyglot execution service. Runs untrusted, LLM-generated R code
-    # in a container with no database credentials and no access to the LLM.
+    # Isolated execution service. Runs the fixed estimator (app/agents/estimator.R;
+    # the AI writes no R since FIX_PLAN Phase 1), still hardened as if the code
+    # were untrusted, with no database credentials and no access to the LLM.
     #
     # Hardening (the R process holds the extracted rows — the sensitive asset —
     # so containment matters as much as credential isolation):
@@ -100,7 +103,7 @@ services:
       # apply the rule, rather than running untrusted R with the network open.
       SANDBOX_NETWORK_ISOLATION: "1"
     ports:
-      # Bound to loopback only: /execute runs arbitrary LLM-generated R, so the
+      # Bound to loopback only: /execute runs whatever R it is sent, so the
       # endpoint must not be reachable from other hosts. The orchestrator runs on
       # this machine and reaches it via 127.0.0.1:8001. When the worker is itself
       # containerised, drop this mapping entirely and use `expose: ["8001"]` so

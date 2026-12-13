@@ -6,12 +6,12 @@ returns immediately. Clients poll ``/status/{task_id}`` for the result. The
 ingress never runs the graph itself — that is the worker's job — so requests
 stay fast and the heavy LLM + R work happens off the request path.
 """
-from __future__ import annotations
+from __future__ import annotations  # Postpones evaluation of type hints until they are needed.
 
 import logging
 import uuid
 
-from celery.result import AsyncResult
+from celery.result import AsyncResult  # Imports the helper used to look up a Celery task's status and result.
 from fastapi import Depends, FastAPI
 from pydantic import BaseModel, Field
 
@@ -26,7 +26,7 @@ app = FastAPI(title="CausalAgent Ingress", version="1.0.0")
 
 # The analysis endpoints carry both guards: authenticate first, then rate-limit
 # (a rejected caller shouldn't consume budget). /health stays open for probes.
-_GUARDED = [Depends(require_api_key), Depends(rate_limit)]
+_GUARDED = [Depends(require_api_key), Depends(rate_limit)] 
 
 if not config.INGRESS_API_KEYS:
     logger.warning(

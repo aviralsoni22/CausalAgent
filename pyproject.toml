@@ -1,7 +1,7 @@
 [project]
 name = "causalagent"
 version = "0.1.0"
-description = "Add your description here"
+description = "Natural-language questions to defensible causal estimates: LangGraph agents write SQL and R, run in an isolated sandbox."
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [

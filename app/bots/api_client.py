@@ -6,8 +6,6 @@ it never imports the worker or the pipeline.
 """
 from __future__ import annotations
 
-import json
-
 import requests
 
 from app.core import config
@@ -72,33 +70,12 @@ def stage_label(status: dict) -> str:
     )
 
 
-def _coerce_stat(stat) -> dict:
-    """statistical_output may arrive as a dict or a JSON string; normalize it."""
-    if isinstance(stat, str):
-        try:
-            return json.loads(stat)
-        except (ValueError, TypeError):
-            return {}
-    return stat or {}
-
-
 def summarize_result(result: dict) -> dict:
-    """Project a public_result into adapter-ready, display-safe fields."""
-    stat = _coerce_stat(result.get("statistical_output"))
-    stat_line = None
-    if stat:
-        head = f"ATE = {stat['ate']}" if stat.get("ate") is not None else ""
-        meta = []
-        if stat.get("method"):
-            meta.append(str(stat["method"]))
-        if stat.get("n_used") is not None:
-            meta.append(f"n={stat['n_used']}")
-        if stat.get("p_value") is not None:
-            meta.append(f"p={stat['p_value']}")
-        if stat.get("max_smd") is not None:
-            meta.append(f"max SMD={stat['max_smd']}")
-        stat_line = (f"{head}  ({', '.join(meta)})" if meta else head).strip() or None
+    """Project a public_result into adapter-ready, display-safe fields.
 
+    No separate numbers line: the code-written lead of the narrative already
+    states the effect, its unit, the 95% range and a readable p-value.
+    """
     error = None
     if result.get("errors"):
         error = "This run hit an issue — the summary above may be a fallback message."
@@ -106,6 +83,5 @@ def summarize_result(result: dict) -> dict:
     return {
         "narrative": result.get("business_narrative"),
         "interpretation": result.get("interpretation"),
-        "stat_line": stat_line,
         "error": error,
     }

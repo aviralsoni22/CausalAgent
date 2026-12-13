@@ -17,9 +17,9 @@ def test_interpretation_with_confounders_and_n():
          "confounders": ["age", "region"]},
         {"n_used": 2940},
     )
-    assert "received_discount" in out and "total_amount" in out
-    assert "adjusting for age, region" in out
-    assert "2940 observations" in out
+    assert "receiving a discount" in out and "order total (USD)" in out  # plain names, not columns
+    assert "adjusting for age and region" in out
+    assert "2,940 orders" in out
 
 
 def test_interpretation_without_confounders_or_n():
@@ -27,7 +27,7 @@ def test_interpretation_without_confounders_or_n():
         {"treatment": "exposed", "outcome": "spend", "confounders": []}, {}
     )
     assert "no confounders adjusted for" in out
-    assert "observations" not in out  # n_used absent -> no count claimed
+    assert "orders." not in out  # n_used absent -> no count claimed
 
 
 def test_interpretation_tolerates_empty_spec():
@@ -38,8 +38,9 @@ def test_interpretation_tolerates_empty_spec():
 
 def test_fallback_maps_each_failure_to_guidance():
     cases = {
-        "sql_failed": "couldn't translate your question",
-        "r_failed": "couldn't fit a valid model",
+        "sql_failed": "couldn't turn your question",
+        "exec_failed_script": "couldn't run on the data",
+        "eval_failed": "failed validation",
         "exec_failed_transient": "temporarily unavailable",
         "review_failed": "statistical result is available",
     }

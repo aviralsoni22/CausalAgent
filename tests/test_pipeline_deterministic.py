@@ -1,89 +1,37 @@
-"""Deterministic end-to-end validation of the non-LLM machinery.
+"""Golden-path gate: the real pipeline, minus the AI, recovers the planted effects.
 
-This is the golden-path gate. It exercises everything except the LLM:
-DB read -> CSV save -> sandbox HTTP -> Rscript -> (MatchIt | lm) -> executor ->
-evaluator. The seed data plants a true discount effect of ~14 USD on
-``total_amount``; if the pipeline is wired correctly the recovered ATE must land
-near 14 and be strongly significant. A wrong-but-plausible number here is
-exactly the silent failure mode we care about catching.
+Runs the production code end to end with a pinned spec (so no AI is called):
+code-built SQL over the seeded DB -> CSV -> sandbox -> the fixed estimator
+(``estimator.R``) -> strict evaluator. The seed plants discount = +14,
+UI variant B = +6 and a banner placebo = 0, each confounded; the estimate must
+land near the truth. A wrong-but-plausible number here is exactly the silent
+failure we care about.
 
-Requires the docker-compose stack up and the DB seeded:
-    docker compose up -d --build
-    uv run python -m scripts.seed_db
-    uv run pytest -v
+Requires the stack up and the DB seeded (see docs: full test run).
 """
 from __future__ import annotations
 
 import uuid
-from pathlib import Path
 
-import pandas as pd
 import pytest
 import requests
 from sqlalchemy import text
 
 from app.agents.evaluator import evaluator_node
 from app.agents.executor import executor_node
+from app.agents.sql_agent import sql_agent_node
 from app.core import config
+from app.core.cleanup import purge_extracted_data
 from app.core.db import get_engine
 from app.core.graph import initial_state
+from app.sim import effects
 
-TRUE_ATE = 14.0
-ATE_TOLERANCE = 4.0  # generous; recovery is unbiased with randomized treatment
-
-# Pull a flat, model-ready frame exactly as the SQL agent is meant to.
-_EXTRACT_SQL = """
-SELECT o.total_amount, o.received_discount, c.age, c.region
-FROM orders o
-JOIN customers c ON o.customer_id = c.customer_id
-"""
-
-# Hand-written, known-correct R for the covariate-adjusted path.
-_R_COVARIATE_ADJUSTED = r"""
-data_path <- Sys.getenv("DATA_FILE_PATH")
-df <- read.csv(data_path, stringsAsFactors = FALSE, na.strings = "")
-df <- na.omit(df[, c("total_amount", "received_discount", "age", "region")])
-df$received_discount <- as.integer(df$received_discount)
-df$region <- factor(df$region)
-model <- lm(total_amount ~ received_discount + age + region, data = df)
-co <- summary(model)$coefficients
-row <- co["received_discount", ]
-osd <- sd(df$total_amount, na.rm = TRUE)
-cat(sprintf('{"p_value": %.10f, "ate": %.10f, "std_error": %.10f, "outcome_sd": %.10f, "method": "%s", "n_used": %d}',
-            row["Pr(>|t|)"], row["Estimate"], row["Std. Error"], osd, "covariate_adjusted_lm", nrow(df)),
-    "\n", sep = "")
-"""
-
-# Hand-written, known-correct R for the MatchIt propensity-score path. Treatment
-# is confounded by age (older customers are likelier to be discounted), so a
-# caliper is needed to enforce post-match balance — naive nearest matching on a
-# strong confounder leaves residual imbalance the gate would (correctly) flag.
-_R_MATCHIT = r"""
-library(MatchIt)
-data_path <- Sys.getenv("DATA_FILE_PATH")
-df <- read.csv(data_path, stringsAsFactors = FALSE, na.strings = "")
-df <- na.omit(df[, c("total_amount", "received_discount", "age")])
-df$received_discount <- as.integer(df$received_discount)
-m <- matchit(received_discount ~ age, data = df, method = "nearest", caliper = 0.1)
-md <- match.data(m)
-model <- lm(total_amount ~ received_discount + age, data = md)
-co <- summary(model)$coefficients
-row <- co["received_discount", ]
-s <- summary(m)$sum.matched
-max_smd <- max(abs(s[, "Std. Mean Diff."]), na.rm = TRUE)
-osd <- sd(df$total_amount, na.rm = TRUE)
-ps <- m$distance; tr <- df$received_discount == 1
-lo <- max(min(ps[tr]), min(ps[!tr])); hi <- min(max(ps[tr]), max(ps[!tr]))
-overlap <- mean(ps >= lo & ps <= hi)
-cat(sprintf('{"p_value": %.10f, "ate": %.10f, "std_error": %.10f, "outcome_sd": %.10f, "method": "%s", "n_used": %d, "max_smd": %.6f, "overlap": %.6f}',
-            row["Pr(>|t|)"], row["Estimate"], row["Std. Error"], osd, "psm_matchit_lm", nrow(md), max_smd, overlap),
-    "\n", sep = "")
-"""
+# (treatment, tolerance). Confounder = the one the sim really uses.
+_CASES = [("received_discount", 4.0), ("ui_variant_b", 4.0), ("saw_banner", 2.5)]
 
 
 @pytest.fixture(scope="module")
 def services_up():
-    """Skip the module cleanly if the stack isn't running."""
     try:
         requests.get(f"{config.R_SANDBOX_URL}/health", timeout=3).raise_for_status()
         with get_engine().connect() as conn:
@@ -92,59 +40,55 @@ def services_up():
         pytest.skip(f"Stack not available ({exc}). Run docker compose up + seed_db.")
 
 
-@pytest.fixture
-def seeded_csv(services_up):
-    """Extract the seeded data to a CSV the sandbox can read; clean up after."""
-    engine = get_engine()
-    with engine.connect().execution_options(postgresql_readonly=True) as conn:
-        df = pd.read_sql(text(_EXTRACT_SQL), conn)
-    assert not df.empty, "DB returned no rows — did seed_db run?"
-
+def run_pipeline(spec: dict) -> dict:
+    """Drive the real sql_agent -> executor -> evaluator and return the state."""
     task_id = f"pytest_{uuid.uuid4().hex}"
-    path = Path(config.DATA_DIR) / f"{task_id}.csv"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(path, index=False)
-    yield task_id, str(path)
-    path.unlink(missing_ok=True)
+    state = initial_state(task_id, f"Effect of {spec['treatment']}?", analysis_spec=spec)
+    try:
+        for node in (sql_agent_node, executor_node, evaluator_node):
+            state.update(node(state))
+            if state["current_status"] not in ("sql_done", "executed", "evaluated"):
+                break  # declined or failed: the graph would stop here too
+        return state
+    finally:
+        purge_extracted_data(task_id)
 
 
-def _run(task_id: str, data_file_path: str, r_script: str) -> dict:
-    """Drive the real executor + evaluator nodes and return the stats dict."""
-    state = initial_state(task_id, "Did receiving a discount raise order total?")
-    state["data_file_path"] = data_file_path
-    state["r_script"] = r_script
+@pytest.mark.parametrize("treatment,tol", _CASES)
+def test_recovers_planted_effect(services_up, treatment, tol):
+    spec = {"treatment": treatment, "outcome": "total_amount",
+            "confounders": [effects.CONFOUNDER[treatment]]}
+    state = run_pipeline(spec)
+    assert state["current_status"] == "evaluated", state["errors"]
 
-    state.update(executor_node(state))
-    assert state["current_status"] == "executed", state.get("errors")
-
-    state.update(evaluator_node(state))
-    assert state["current_status"] == "evaluated", state.get("errors")
-    return state["statistical_output"]
-
-
-def test_covariate_adjusted_recovers_true_ate(seeded_csv):
-    task_id, path = seeded_csv
-    stats = _run(task_id, path, _R_COVARIATE_ADJUSTED)
-
-    assert stats["method"] == "covariate_adjusted_lm"
-    assert stats["n_used"] == 3000
-    assert abs(stats["ate"] - TRUE_ATE) < ATE_TOLERANCE, stats
-    assert stats["p_value"] < 0.05 and stats["is_significant"] is True, stats
-    # Sensitivity flows through: a real effect yields an E-value above 1.
-    assert stats["e_value"] > 1.0 and stats["e_value_ci"] > 1.0, stats
-
-
-def test_matchit_recovers_true_ate(seeded_csv):
-    task_id, path = seeded_csv
-    stats = _run(task_id, path, _R_MATCHIT)
-
-    assert stats["method"] == "psm_matchit_lm"
-    assert abs(stats["ate"] - TRUE_ATE) < ATE_TOLERANCE, stats
-    assert stats["p_value"] < 0.05 and stats["is_significant"] is True, stats
-    # With caliper matching, balance must be reported and good even though
-    # treatment is confounded by age (older -> likelier discounted).
-    assert stats["max_smd"] is not None and stats["max_smd"] < 0.1, stats
-    assert stats["balanced"] is True, stats
-    # Positivity + sensitivity reported on the matched path.
+    stats = state["statistical_output"]
+    planted = effects.TRUE_EFFECTS[treatment]
+    assert abs(stats["ate"] - planted) < tol, (treatment, stats)
+    assert stats["n_used"] <= state["n_rows"]
+    assert stats["e_value"] is not None and stats["e_value"] >= 1.0, stats
     assert stats["overlap"] is not None and 0.0 <= stats["overlap"] <= 1.0, stats
-    assert stats["e_value"] > 1.0, stats
+    # Real effects are significant; the placebo's E-value CI touches 1.
+    if planted:
+        assert stats["is_significant"] is True, stats
+    # Only aggregate numbers leave the evaluator; raw R output is gone.
+    assert state["sandbox_stdout"] is None
+
+
+def test_code_built_query_has_only_the_spec_columns(services_up):
+    state = run_pipeline({"treatment": "received_discount", "outcome": "total_amount",
+                          "confounders": ["age", "region"]})
+    assert state["extracted_columns"] == ["received_discount", "total_amount", "age", "region"]
+    assert "customer_id" not in state["sql_query"].split("FROM")[0]
+
+
+def test_protected_treatment_is_declined_before_any_query(services_up):
+    state = run_pipeline({"treatment": "age", "outcome": "total_amount", "confounders": []})
+    assert state["current_status"] == "declined"
+    assert state["sql_query"] is None
+
+
+def test_unadjusted_estimate_is_flagged_not_trusted(services_up):
+    """Cross-check: with no confounders the discount effect came out +18.3 (true +14)."""
+    state = run_pipeline({"treatment": "received_discount", "outcome": "total_amount", "confounders": []})
+    assert state["current_status"] == "evaluated"
+    assert any("no confounders" in i for i in state["statistical_output"]["quality_issues"])

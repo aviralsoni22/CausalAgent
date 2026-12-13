@@ -1,20 +1,22 @@
 """LangGraph orchestration.
 
-Wires the five agent nodes into a directed graph over ``CausalGraphState``:
+Wires the agent nodes into a directed graph over ``CausalGraphState``:
 
-    sql_agent -> r_agent -> executor -> evaluator -> reviewer -> END
+    sql_agent -> executor -> evaluator -> reviewer -> END
 
-Every node can fail. On failure a node records the error and increments its OWN
-counter in ``retries`` (each node has an independent ``MAX_RETRIES`` budget).
-The conditional edges then either re-enter the pipeline at a sensible recovery
-point or, once the failing node has exhausted its budget, route to a terminal
-``fallback`` node so the task always ends cleanly.
+Only two nodes call the AI: ``sql_agent`` (to name the columns) and
+``reviewer`` (to write the summary). The R that runs is fixed and human-written.
 
-Recovery target depends on the failure, not just the stage. A bad R script
-(generation, a non-zero ``Rscript`` exit, or unparseable output) routes back to
-``r_agent``. But a *transient* executor failure — the sandbox being unreachable,
-timing out, or returning a 5xx — retries the executor itself, because
-regenerating a probably-fine script cannot fix unreachable infrastructure.
+Every node can fail. On failure a node records a code-written error and bumps
+its OWN counter in ``retries`` (each node has an independent ``MAX_RETRIES``
+budget). Retrying only helps where something can change between attempts: an
+AI call, or a transient sandbox outage. A deterministic estimator failing on
+the data, or its output failing validation, would fail identically again, so
+those go straight to the terminal ``fallback`` node.
+
+Clean, non-failure endings: ``declined`` (the question or spec breaks a rule,
+or the data can't support it) and ``inconclusive`` (the estimate failed a
+quality gate, so the summary is code-written, not AI-written).
 """
 from __future__ import annotations
 
@@ -22,7 +24,6 @@ from langgraph.graph import StateGraph, END
 
 from app.agents.evaluator import evaluator_node
 from app.agents.executor import executor_node
-from app.agents.r_agent import r_agent_node
 from app.agents.reviewer import reviewer_node
 from app.agents.sql_agent import sql_agent_node
 from app.core import config
@@ -34,28 +35,23 @@ from app.core.state import CausalGraphState
 # becomes "here's what to try" instead of a traceback dump.
 _FAILURE_GUIDANCE = {
     "sql_failed": (
-        "I couldn't translate your question into a valid query over the available "
-        "data (customers, orders, marketing exposures). Try naming the outcome "
-        "metric and the treatment/intervention explicitly — e.g. 'did receiving a "
-        "discount raise order total?'"
-    ),
-    "r_failed": (
-        "I extracted the data but couldn't fit a valid model to it. Causal "
-        "estimation needs a yes/no treatment and a numeric outcome — try "
-        "rephrasing so the intervention is binary and the outcome is a number."
+        "I couldn't turn your question into an analysis over the order data. Try "
+        "naming the outcome metric and the yes/no intervention explicitly, e.g. "
+        "'did receiving a discount raise order total?'"
     ),
     "exec_failed_script": (
-        "The model couldn't run on the extracted data. Try rephrasing so the "
-        "treatment is yes/no and the outcome is numeric; if it persists the data "
-        "for this question may be too sparse to model."
+        "The statistical model couldn't run on the data for this question; the "
+        "data may be too sparse or too one-sided to model. Try a different "
+        "treatment or fewer confounders."
     ),
     "exec_failed_transient": (
         "The analysis service was temporarily unavailable. Please retry in a "
         "moment — your question was understood, the run just couldn't complete."
     ),
     "eval_failed": (
-        "The model ran but returned a result I couldn't read — usually transient. "
-        "Please retry; if it persists, try rephrasing the question."
+        "The model ran but its output failed validation, so no result is reported. "
+        "This is an internal problem, not your question; please retry or contact "
+        "the operator."
     ),
     "review_failed": (
         "The analysis completed but I couldn't write the plain-language summary. "
@@ -76,10 +72,10 @@ _FAILURE_GUIDANCE_DEFAULT = (
 
 
 def _fallback_node(state: CausalGraphState) -> dict:
-    """Terminal node reached when retries are exhausted.
+    """Terminal node for a run that can't complete.
 
-    Translate the failing stage into a concrete next action rather than dumping
-    attempt counts and tracebacks on the user; ``errors`` still holds the detail.
+    Translate the failing stage into a concrete next action; ``errors`` holds a
+    short, code-written reason per failure (never raw tracebacks or R output).
     """
     guidance = _FAILURE_GUIDANCE.get(state["current_status"], _FAILURE_GUIDANCE_DEFAULT)
     return {
@@ -97,49 +93,35 @@ def _exhausted(state: CausalGraphState, node: str) -> bool:
 
 
 # --- Conditional routers ---------------------------------------------------
-# Each returns the name of the next node based on the just-run node's status.
-# Recovery target differs by failure: SQL failures retry SQL; a bad R script
-# (generation, non-zero Rscript exit, or unparseable output) retries the R
-# agent; a transient executor/sandbox failure retries the executor itself.
-# Exhaustion is checked against the failing node's OWN budget.
+# Each returns the next node from the just-run node's status. Exhaustion is
+# checked against the failing node's OWN budget.
 
 def _after_sql(state: CausalGraphState) -> str:
     if state["current_status"] == "sql_done":
-        return "r_agent"
-    # Honesty guard: an ill-posed question is declined cleanly (narrative already
-    # set), not retried or treated as a failure.
+        return "executor"
+    # A decline (AI honesty guard or a code rule) ends cleanly, not as a failure.
     if state["current_status"] == "declined":
         return END
     return "fallback" if _exhausted(state, "sql_agent") else "sql_agent"
 
 
-def _after_r(state: CausalGraphState) -> str:
-    if state["current_status"] == "r_generated":
-        return "executor"
-    return "fallback" if _exhausted(state, "r_agent") else "r_agent"
-
-
 def _after_executor(state: CausalGraphState) -> str:
     if state["current_status"] == "executed":
         return "evaluator"
-    # The executor's own budget bounds the loop regardless of recovery target.
-    if _exhausted(state, "executor"):
-        return "fallback"
-    # Transient infra failure: retry the call. Script failure: regenerate R.
-    if state["current_status"] == "exec_failed_transient":
+    # Only a transient sandbox failure is worth retrying; the fixed estimator
+    # failing on this data would fail the same way again.
+    if state["current_status"] == "exec_failed_transient" and not _exhausted(state, "executor"):
         return "executor"
-    return "r_agent"
+    return "fallback"
 
 
 def _after_evaluator(state: CausalGraphState) -> str:
-    if state["current_status"] == "evaluated":
-        return "reviewer"
-    # Unparseable R output is a script problem → regenerate R.
-    return "fallback" if _exhausted(state, "evaluator") else "r_agent"
+    # Output that failed validation is never retried or reported.
+    return "reviewer" if state["current_status"] == "evaluated" else "fallback"
 
 
 def _after_reviewer(state: CausalGraphState) -> str:
-    if state["current_status"] == "completed":
+    if state["current_status"] in ("completed", "inconclusive"):
         return END
     return "fallback" if _exhausted(state, "reviewer") else "reviewer"
 
@@ -149,7 +131,6 @@ def build_graph():
     builder = StateGraph(CausalGraphState)
 
     builder.add_node("sql_agent", sql_agent_node)
-    builder.add_node("r_agent", r_agent_node)
     builder.add_node("executor", executor_node)
     builder.add_node("evaluator", evaluator_node)
     builder.add_node("reviewer", reviewer_node)
@@ -160,18 +141,15 @@ def build_graph():
     builder.add_conditional_edges(
         "sql_agent",
         _after_sql,
-        {"r_agent": "r_agent", "sql_agent": "sql_agent", "fallback": "fallback", END: END},
-    )
-    builder.add_conditional_edges(
-        "r_agent", _after_r, {"executor": "executor", "r_agent": "r_agent", "fallback": "fallback"}
+        {"executor": "executor", "sql_agent": "sql_agent", "fallback": "fallback", END: END},
     )
     builder.add_conditional_edges(
         "executor",
         _after_executor,
-        {"evaluator": "evaluator", "executor": "executor", "r_agent": "r_agent", "fallback": "fallback"},
+        {"evaluator": "evaluator", "executor": "executor", "fallback": "fallback"},
     )
     builder.add_conditional_edges(
-        "evaluator", _after_evaluator, {"reviewer": "reviewer", "r_agent": "r_agent", "fallback": "fallback"}
+        "evaluator", _after_evaluator, {"reviewer": "reviewer", "fallback": "fallback"}
     )
     builder.add_conditional_edges(
         "reviewer", _after_reviewer, {END: END, "reviewer": "reviewer", "fallback": "fallback"}
@@ -209,7 +187,9 @@ def initial_state(
         sql_query=None,
         data_file_path=None,
         extracted_columns=None,
+        n_rows=None,
         r_script=None,
+        sandbox_stdout=None,
         statistical_output=None,
         business_narrative=None,
         interpretation=None,

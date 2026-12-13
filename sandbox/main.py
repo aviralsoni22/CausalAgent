@@ -17,6 +17,7 @@ import binascii
 import os
 import shutil
 import subprocess
+import threading
 import uuid
 from pathlib import Path
 
@@ -42,6 +43,7 @@ _ENV_ALLOWLIST = (
 )
 
 app = FastAPI(title="CausalAgent R Sandbox", version="1.0.0")
+_RUN_LOCK = threading.Lock()
 
 
 class ExecuteRequest(BaseModel):
@@ -93,9 +95,16 @@ def execute(req: ExecuteRequest) -> ExecuteResponse:
             returncode=-1,
         )
 
-    # Each request gets its own working directory so concurrent executions can
-    # never read, overwrite, or delete each other's files — the caller's
-    # filename is not assumed to be unique across requests.
+    # ponytail: one R run at a time. Every run uses the same OS user, so two runs
+    # side by side could read each other's CSV (FIX_PLAN §3.5). Upgrade path if
+    # throughput matters: a fresh container or uid per run.
+    with _RUN_LOCK:
+        return _run(req, csv_bytes)
+
+
+def _run(req: ExecuteRequest, csv_bytes: bytes) -> ExecuteResponse:
+    # Each run gets a fresh directory (the caller's filename is not assumed
+    # unique), deleted when the run ends.
     run_dir = WORKSPACE / uuid.uuid4().hex
     run_dir.mkdir(parents=True, exist_ok=True)
 

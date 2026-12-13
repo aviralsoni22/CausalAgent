@@ -59,8 +59,22 @@ jobs:
         # Creates the tables the ingest tests write to and the causal_ro role.
         run: uv run python -m scripts.seed_db
 
+      - name: Start the R sandbox
+        # So the live pipeline, canary-leak and sandbox-isolation tests run for
+        # real instead of skipping. Its egress firewall needs NET_ADMIN, which
+        # GitHub's hosted runners allow.
+        run: |
+          docker compose up -d --build r_sandbox
+          for i in $(seq 1 90); do curl -sf http://127.0.0.1:8001/health && exit 0; sleep 2; done
+          docker compose logs r_sandbox; exit 1
+
       - name: Run tests
-        # The R-sandbox isolation tests self-skip when no sandbox is reachable
-        # (they need a built, privileged container) — they're run locally via
-        # `docker compose up r_sandbox`, not in this lightweight gate.
-        run: uv run python -m pytest -q
+        # Includes the canary leak tests: any planted value reaching a prompt,
+        # reply, log or audit row fails the build (FIX_PLAN §4.D).
+        run: uv run python -m pytest -q -rs
+
+      - name: Causal-accuracy gate
+        # The real estimator on 240 simulated datasets with a known answer; fails
+        # the build if bias, 95%-range coverage, false alarms or power miss target.
+        # Fixed seed + deterministic estimator: reproducible, not flaky.
+        run: uv run python -m scripts.benchmark --reps 5 --gate

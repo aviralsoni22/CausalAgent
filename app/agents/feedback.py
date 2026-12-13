@@ -1,9 +1,12 @@
-"""Shared helper for self-correcting retries.
+"""Failure bookkeeping: the error-code wall (FIX_PLAN §3).
 
-When a node fails it appends a traceback to ``state['errors']`` and the graph
-re-enters an earlier node. With a fixed prompt and ``temperature=0`` that retry
-would reproduce the identical failure — so we feed the most recent error back
-into the prompt, giving the LLM a concrete chance to fix what broke.
+When a node fails, ``record_failure`` stores a SHORT, CODE-WRITTEN message in
+``state['errors']``. Those messages fan out to the next AI prompt (``retry_hint``),
+the ``/status`` response and the audit table, so they must never carry raw text
+from an exception, a database error or R's output: those can echo data values
+(e.g. Postgres' ``invalid input syntax for type integer: "Jane"``).
+
+Raw detail goes only to the server log, redacted, at DEBUG level.
 """
 from __future__ import annotations
 
@@ -22,19 +25,9 @@ logger = logging.getLogger(__name__)
 # already retries those with backoff — so they are deliberately NOT here.
 _PERMANENT_STATUS = {400, 401, 403, 404, 422}
 
-# Cap so a giant traceback can't blow the prompt budget.
-_MAX_ERROR_CHARS = 2000
-
-# A failed R run's stderr can echo actual data values (e.g. "unexpected value
-# 'jane@example.com' in row 12"). That text fans out to every error sink — the
-# next LLM prompt (retry_hint), the /status API response, the analysis_runs audit
-# table, and any trace — so redaction happens at CAPTURE (record_failure), not at
-# each point of use. Sanitising once at the source means a value can't leak by a
-# path we forgot to wrap. Best-effort: masks the value-shaped tokens that most
-# commonly leak.
+# Best-effort masking for the DEBUG log only: the value-shaped tokens that most
+# commonly leak (emails; 4+ digit ids, amounts, phone numbers).
 _EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b")
-# 4+ digit runs: ids, amounts, phone numbers. Short numbers (R line/row counts,
-# return codes) are left alone so the diagnostic stays useful.
 _LONGNUM_RE = re.compile(r"\d{4,}")
 
 
@@ -53,11 +46,7 @@ def _iter_causes(exc: BaseException | None):
 
 
 def _is_permanent_llm_error(exc: BaseException) -> bool:
-    """True for errors regenerating can't fix (auth/permission/bad-request/policy).
-
-    Keys off the HTTP status code on the exception (or anything it wraps), so it
-    works whether or not the anthropic exception types are importable.
-    """
+    """True for errors regenerating can't fix (auth/permission/bad-request/policy)."""
     return any(getattr(e, "status_code", None) in _PERMANENT_STATUS for e in _iter_causes(exc))
 
 
@@ -74,65 +63,50 @@ def record_failure(
     state: CausalGraphState,
     node: str,
     status: str,
-    error_detail: str | None = None,
+    message: str | None = None,
 ) -> dict:
     """Build the state update for a failed node.
 
-    Appends a labelled error, bumps the total ``retry_count``, and increments
-    this node's own entry in ``retries`` so every node has an independent retry
-    budget (see ``CausalGraphState.retries``). Pass ``error_detail`` for
-    failures that are not live exceptions (e.g. the sandbox reporting a non-zero
-    R exit); otherwise the current traceback is captured.
+    ``message`` must be text our code wrote. Without it (an unexpected exception
+    in an ``except`` block) only the exception's TYPE name is stored, which is
+    code-defined and carries no data.
     """
-    detail = error_detail if error_detail is not None else traceback.format_exc()
-    # Only a live exception (error_detail is None) can be classified; sandbox
-    # failures pass error_detail explicitly and are always treated as retryable.
-    exc = sys.exc_info()[1] if error_detail is None else None
-    # Redact here, at the point of capture, so every downstream sink (LLM prompt,
-    # /status, audit DB) only ever sees the sanitised text.
-    redacted = _redact(f"[{node}]\n{detail}")
-    retries = state.get("retries") or {}
-    node_count = retries.get(node, 0) + 1
+    exc = sys.exc_info()[1]
+    node_count = (state.get("retries") or {}).get(node, 0) + 1
+    unexpected = message is None
 
+    if unexpected:
+        message = f"Internal error ({type(exc).__name__ if exc else 'unknown'})."
     if exc is not None:
-        request_id = _request_id(exc)
-        if _is_permanent_llm_error(exc):
-            # Regenerating cannot fix a bad key / malformed request / policy
-            # refusal — exhaust this node now so the graph routes straight to the
-            # terminal fallback instead of burning the whole retry budget (and the
-            # quota) on a call that will fail identically every time.
+        logger.warning(
+            "Node %s failed (request_id=%s): %s", node, _request_id(exc), type(exc).__name__
+        )
+        logger.debug("Node %s traceback (redacted):\n%s", node, _redact(traceback.format_exc()))
+        # Only an unexpected exception can be an AI-call error worth classifying.
+        if unexpected and _is_permanent_llm_error(exc):
+            # Regenerating can't fix a bad key / malformed request / policy
+            # refusal: exhaust this node now so the run fails fast to fallback.
             node_count = config.MAX_RETRIES
             status = "fatal_llm_error"
-            logger.error(
-                "Permanent LLM error in %s (request_id=%s): %s — failing fast",
-                node, request_id, type(exc).__name__,
-            )
-        else:
-            logger.warning(
-                "Node %s failed (request_id=%s): %s",
-                node, request_id, type(exc).__name__,
-            )
 
     return {
-        "errors": state["errors"] + [redacted],
+        "errors": state["errors"] + [f"[{node}] {message}"],
         "retry_count": state.get("retry_count", 0) + 1,
-        "retries": {**retries, node: node_count},
+        "retries": {**(state.get("retries") or {}), node: node_count},
         "current_status": status,
     }
 
 
 def retry_hint(state: CausalGraphState) -> str:
-    """Return a corrective instruction built from the last error, or ''."""
-    if state.get("retry_count", 0) <= 0:
-        return ""
+    """A corrective note for the next AI attempt, built from the last error, or ''.
+
+    Safe to put in a prompt because ``errors`` only ever holds code-written text.
+    """
     errors = state.get("errors") or []
-    if not errors:
+    if state.get("retry_count", 0) <= 0 or not errors:
         return ""
-    # Errors are already redacted at capture (record_failure); _redact here is an
-    # idempotent safety net in case an error reaches state by some other path.
-    last = _redact(errors[-1][-_MAX_ERROR_CHARS:])
     return (
         "\n\nIMPORTANT: your previous attempt FAILED with the error below. "
-        "Diagnose it and produce a corrected version that avoids it:\n"
-        f"-----\n{last}\n-----"
+        "Produce a corrected answer that avoids it:\n"
+        f"-----\n{errors[-1]}\n-----"
     )

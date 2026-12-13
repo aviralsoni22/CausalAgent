@@ -20,13 +20,21 @@ crosses the perimeter to Anthropic is narrow and inventoried:
 
 | Agent | Sent to the model | Never sent |
 |---|---|---|
-| `sql_agent` | DB **schema** (column names/types), the user's NL question, redacted prior-error text | Any row values, credentials |
-| `r_agent` | NL question, the identification **spec** (column names), the column list, redacted error | Any row values |
+| `sql_agent` | An **allow-list of column names** with short descriptions, the user's NL question, a code-written prior-error message | Any row values, table names, ids, credentials |
 | `reviewer` | NL question, the deterministic **interpretation** line, the **statistical outputs** (ATE, p-value, method, n, SMD, E-value, overlap) | Any row values |
 
 Never crosses the boundary, by construction: **raw customer rows, PII values, DB
 credentials, API keys.** The rows flow only DB→CSV→sandbox (plain Python), and the
 CSV is deleted after the run (§3).
+
+### Former gap — sandbox output could carry rows back to the model (fixed in Phase 1, 2026-12-13)
+
+Found 2026-12-12: LLM-written R could put row values in `method`/`n_used` (passed
+to the reviewer prompt) or in stderr/stdout (fed into the retry prompt and
+`/status`). Closed by: the AI no longer writes R (fixed `app/agents/estimator.R`),
+strict validation of the sandbox output (`evaluator.parse_output`), and the
+error-code wall (`feedback.record_failure` stores code-written text only).
+Proven by `tests/test_canary_leaks.py`. Details: docs/FIX_PLAN.md, Phase 1 status.
 
 ### Provider-tier requirement (decision)
 Because what crosses is schema + stats + the NL question (not rows), residual
@@ -93,12 +101,12 @@ injected instructions. Defence in depth, weakest→strongest:
 The two things the model can *cause* are a SQL read and R execution. Both are
 boxed so a hijack can't escalate:
 
-- **SQL (read) — three independent layers.** (1) `_validate_select` rejects
-  anything but a single read-only SELECT/CTE; (2) the agent connects as a
+- **SQL (read) — three independent layers.** (1) the AI writes no SQL: it names
+  allow-listed columns and code builds the SELECT (`sql_agent.build_query`); (2) the agent connects as a
   **least-privilege role** (`causal_ro`) granted SELECT on *only* the three
   analytics tables — no other tables, no writes, no superuser functions; (3) the
   session is additionally `READ ONLY`. A `statement_timeout` bounds a runaway
-  query. Window filters use bound params, never string-built from model output.
+  query. Window filters use bound params, never string-built.
 - **R (execute) — isolated sandbox.** No DB credentials, no LLM access, no
   orchestrator code. Hardened: `cap_drop ALL` (re-adding only `NET_ADMIN` to
   install the firewall), **egress lockdown** (`iptables` + `ip6tables` OUTPUT
@@ -191,6 +199,12 @@ ever added, compare error rates across cohorts, not just the aggregate.
 ---
 
 ## Open items (decisions / follow-ups, not code)
+
+- [x] **Close the sandbox-output → LLM leak** (code). Done in Phase 1. See "Known gap" in §1:
+      validate `method`/`n_used`, keep raw R stdout/stderr out of prompts and
+      `/status`, and add regression tests. Full plan, including 4 more loopholes
+      found later (DB error-message leak, cross-run file read, numeric covert
+      channel, extra columns): **docs/FIX_PLAN.md §3**.
 
 - [ ] **Confirm the Anthropic provider tier** (zero-retention / no-training) and
       sign the DPA before any deployment handling real customer data.

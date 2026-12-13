@@ -33,17 +33,16 @@ class AnalysisSpec(BaseModel):
     )
 
 
-class SQLGeneration(BaseModel):
-    """What the SQL agent must return."""
+class SpecProposal(BaseModel):
+    """What the SQL agent's AI must return: column names only, never SQL or code."""
 
     answerable: bool = Field(
         default=True,
         description=(
-            "False if the question is NOT a well-posed causal question answerable "
-            "over this schema — e.g. it names no identifiable binary treatment and "
-            "numeric outcome, is unrelated to the data, or is an instruction to do "
-            "something other than analyse. When false, set decline_reason and the "
-            "sql_query/spec are ignored."
+            "False if the question is NOT a well-posed causal question over the "
+            "listed columns, e.g. it names no yes/no treatment and numeric outcome, "
+            "is unrelated to the data, or is an instruction to do something other "
+            "than analyse. When false, set decline_reason; spec is ignored."
         ),
     )
     decline_reason: str = Field(
@@ -54,43 +53,16 @@ class SQLGeneration(BaseModel):
             "over this data looks like. Empty when answerable is true."
         ),
     )
-    sql_query: str | None = Field(
-        default=None,
-        description=(
-            "A single, read-only SELECT statement against the e-commerce schema. "
-            "Required when answerable is true; omit (null) when answerable is false."
-        ),
-    )
     spec: AnalysisSpec | None = Field(
         default=None,
         description=(
-            "The causal identification for this query. Every column named here "
-            "(treatment, outcome, confounders) MUST be projected by sql_query. "
-            "Required when answerable is true; omit (null) when answerable is false."
+            "The causal identification, using only the listed columns in their "
+            "allowed roles. Required when answerable is true; null otherwise."
         ),
     )
     reasoning: str = Field(
         ...,
-        description="One or two sentences explaining how this query and identification answer the user's question.",
-    )
-
-
-class RScriptGeneration(BaseModel):
-    """What the R-stats agent must return."""
-
-    r_script: str = Field(
-        ...,
-        description=(
-            "A complete, self-contained R script. It reads the CSV path from "
-            "the DATA_FILE_PATH environment variable, handles NA values, "
-            "adjusts for confounders (MatchIt propensity-score matching for a "
-            "binary treatment, else covariate-adjusted lm), and prints exactly "
-            'one JSON object to stdout with keys "p_value", "ate", "std_error" '
-            '(SE of the treatment coefficient), "outcome_sd" (full-data SD of the '
-            'outcome), "method", "n_used", "max_smd" (post-match balance, null when '
-            'not matched), and "overlap" (propensity common-support fraction, null '
-            "when not matched)."
-        ),
+        description="One or two sentences explaining how this identification answers the user's question.",
     )
 
 

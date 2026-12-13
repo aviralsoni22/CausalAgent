@@ -5,6 +5,12 @@ question into a rigorous causal-inference model (R) executed against an
 enterprise data mart. Two entry paths — a synchronous API and an event-driven
 clickstream layer — feed the same asynchronous analysis pipeline.
 
+> **Phase 1 update (2026-12-13):** `r_agent` is gone. The AI now only names
+> allow-listed columns (`sql_agent`) and writes the summary (`reviewer`, checked by
+> a code guard). Code builds the SQL and a fixed `app/agents/estimator.R` does the
+> maths. Graph: `sql_agent → executor → evaluator → reviewer`. Diagrams below that
+> still show `r_agent` predate this change. See docs/FIX_PLAN.md (Phase 1 status).
+
 ## Full system architecture
 
 ```mermaid
@@ -247,5 +253,4 @@ The engine has one analysis pipeline behind several surfaces:
 | Agent evals | `scripts/eval_agent.py`, `scripts/redteam_agent.py` | Live identification/recovery eval + injection red-team (on-demand) |
 | CI | `.github/workflows/ci.yml` | Run the suite (with Postgres) on push + PR |
 
-See `SECURITY.md` for the responsible-AI posture and `decisions/ADR-005-responsible-ai-hardening.md`
-for the hardening rationale.
+See `SECURITY.md` for the responsible-AI posture and the hardening rationale.

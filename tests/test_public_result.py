@@ -23,7 +23,7 @@ _FULL_STATE = {
     "r_script": "library(MatchIt) ...",
     "extracted_columns": ["received_discount", "total_amount", "age"],
     "data_file_path": "data/t1.csv",
-    "retries": {"r_agent": 1},
+    "retries": {"executor": 1},
     "retry_count": 1,
     "window": {"lo": 0, "hi": 500},
     "errors": [],
@@ -51,5 +51,5 @@ def test_excludes_internal_fields():
 
 def test_errors_included_only_when_present():
     assert "errors" not in public_result(_FULL_STATE)  # empty list -> omitted
-    failed = {**_FULL_STATE, "errors": ["[r_agent]\nboom"]}
-    assert public_result(failed)["errors"] == ["[r_agent]\nboom"]
+    failed = {**_FULL_STATE, "errors": ["[executor] Model failed."]}
+    assert public_result(failed)["errors"] == ["[executor] Model failed."]

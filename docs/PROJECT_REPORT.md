@@ -5,6 +5,12 @@ decision was made.*
 
 ---
 
+> **Phase 1 update (2026-12-13):** `r_agent` is gone. The AI now only names
+> allow-listed columns (`sql_agent`) and writes the summary (`reviewer`, checked by
+> a code guard). Code builds the SQL and a fixed `app/agents/estimator.R` does the
+> maths. Graph: `sql_agent → executor → evaluator → reviewer`. Diagrams below that
+> still show `r_agent` predate this change. See docs/FIX_PLAN.md (Phase 1 status).
+
 ## Table of contents
 
 1. [What CausalAgent is](#1-what-causalagent-is)
@@ -216,10 +222,10 @@ a local plaintext broker and a managed SASL/TLS one.
 **What.** One cached constructor (`get_llm()`) for the Anthropic chat model.
 
 **How / why.** Two deliberate choices:
-- **`temperature=0`.** This platform generates SQL and statistical code. We want
-  the *same* question to produce the *same* query — reproducibility, not
-  creativity. A non-zero temperature would make runs non-deterministic and
-  results non-auditable.
+- **No `temperature`** (update 2026-12-13). Current Claude models reject it.
+  Reproducibility now comes from code instead: code builds the SQL from the
+  AI's column choice, and the R estimator is a fixed file. Structured calls use
+  `method="json_schema"`, because current models also reject forced tool calls.
 - **A singleton (`lru_cache`).** Every agent shares one identically-configured
   client, so model, token limit, and timeout can never drift between nodes.
 
@@ -474,7 +480,7 @@ hard did this fight" signal for the fallback message and the audit trail.
 
 ### Self-correcting retries — `app/agents/feedback.py`
 
-A subtle problem hides here: with a fixed prompt and `temperature=0`, simply
+A subtle problem hides here: with a fixed prompt, simply
 re-running a failed LLM node would reproduce the *identical* failure. So on
 retry, the most recent error (truncated to a budget) is fed back into the prompt
 with an instruction to diagnose and avoid it. The retry is a genuine second
@@ -715,8 +721,8 @@ fabricate a generic analysis — abstention over fabrication.
 ## 11. Security posture
 
 Security here is structural, not bolted on. The full posture (data-boundary
-inventory, provider tier, fairness) lives in `docs/SECURITY.md`; the hardening
-rationale in `docs/decisions/ADR-005-responsible-ai-hardening.md`. In summary:
+inventory, provider tier, fairness) and the hardening rationale live in
+`docs/SECURITY.md`. In summary:
 
 - **Untrusted code is boxed *and* contained.** LLM-generated R runs only in the
   sandbox — no DB credentials, no LLM access, no orchestrator code (Rule 3) — now
@@ -915,5 +921,4 @@ honest edge of a system that prioritised getting the *architecture* and the
 the confounded multi-treatment simulation, the Discord front door, E-value
 sensitivity + positivity, and the honesty guard, on top of the Phase 4
 observability and responsible-AI hardening base. For the live diagrams, see
-`docs/ARCHITECTURE.md`; for the decision records, see `docs/decisions/` (ADR-001
-through ADR-005).*
+`docs/ARCHITECTURE.md`; the key decision records are summarised in this report.*

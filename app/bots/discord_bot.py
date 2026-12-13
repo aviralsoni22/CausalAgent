@@ -112,8 +112,6 @@ def _embed(question: str, result: dict) -> discord.Embed:
     embed.add_field(name="Question", value=question[:1024], inline=False)
     if s["interpretation"]:
         embed.add_field(name="What I answered", value=s["interpretation"][:1024], inline=False)
-    if s["stat_line"]:
-        embed.add_field(name="Estimate", value=s["stat_line"][:1024], inline=False)
     if s["error"]:
         embed.add_field(name="Note", value=s["error"][:1024], inline=False)
     return embed

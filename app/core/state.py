@@ -13,9 +13,8 @@ class CausalGraphState(TypedDict):
     user_query: str
     # Explicit, auditable causal identification: which column is the treatment,
     # which is the outcome, and which are confounders to adjust for. Decided
-    # once (by the user or the SQL agent) and obeyed by the R agent — so the
-    # identification strategy is inspectable instead of buried inside an opaque
-    # LLM-generated R script. Shape: {"treatment": str, "outcome": str,
+    # once (by the caller or the SQL agent's AI), checked against the column
+    # rules, and fed to the fixed R estimator in that order. Shape: {"treatment": str, "outcome": str,
     # "confounders": List[str]}.
     analysis_spec: Optional[dict]
     # Optional tumbling-window filter for the event-driven layer (Phase 3):
@@ -25,8 +24,14 @@ class CausalGraphState(TypedDict):
     sql_query: Optional[str]
     data_file_path: Optional[str]
     extracted_columns: Optional[List[str]]
+    # Rows written to the CSV; the evaluator checks n_used never exceeds it.
+    n_rows: Optional[int]
+    # The fixed estimator that ran (kept for the audit trail).
     r_script: Optional[str]
-    statistical_output: Optional[dict]  # {"p_value", "ate", "is_significant", "method", "n_used", "max_smd", "balanced"}
+    # R's raw stdout, internal only: the evaluator validates it, then clears it,
+    # so it never reaches the API, the audit table or a prompt.
+    sandbox_stdout: Optional[str]
+    statistical_output: Optional[dict]  # validated numbers only, see evaluator
     business_narrative: Optional[str]
     # Deterministic, plain-language statement of HOW the question was interpreted
     # — the effect of which treatment on which outcome, adjusting for which
@@ -37,8 +42,8 @@ class CausalGraphState(TypedDict):
     # Total failures across all nodes — drives the human-readable fallback
     # message and is a quick "how hard did this fight" signal in provenance.
     retry_count: int
-    # Per-node failure counts, keyed by node name ("sql_agent", "r_agent",
-    # "executor", ...). Each node gets its OWN MAX_RETRIES budget, so a single
+    # Per-node failure counts, keyed by node name ("sql_agent", "executor",
+    # ...). Each node gets its OWN MAX_RETRIES budget, so a single
     # hiccup at each of several stages no longer exhausts one shared counter;
     # exhaustion is decided per node, not globally.
     retries: Dict[str, int]

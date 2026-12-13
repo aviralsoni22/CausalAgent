@@ -72,7 +72,7 @@ def mlflow_enabled() -> bool:
 ANTHROPIC_API_KEY: str = os.environ.get("ANTHROPIC_API_KEY", "")
 # Model is env-configurable. The roadmap names "Claude 3.5"; we default to a
 # current production model and let ops override per environment.
-ANTHROPIC_MODEL: str = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-5")
+ANTHROPIC_MODEL: str = os.environ.get("ANTHROPIC_MODEL", "claude-opus-5-5")
 
 # --- Postgres (the enterprise data mart) ----------------------------------
 DB_HOST: str = os.environ.get("DB_HOST", "localhost")
@@ -138,6 +138,12 @@ DATA_DIR: str = os.environ.get("DATA_DIR", "data")
 
 # --- Orchestration --------------------------------------------------------
 MAX_RETRIES: int = int(os.environ.get("MAX_RETRIES", "3"))
+
+# --- Quality gates (enforced in code, FIX_PLAN §1) -------------------------
+# Fewer rows than this in either the treated or the control group -> declined.
+MIN_ROWS_PER_ARM: int = int(os.environ.get("MIN_ROWS_PER_ARM", "30"))
+# Propensity common support below this fraction -> result marked inconclusive.
+MIN_OVERLAP: float = float(os.environ.get("MIN_OVERLAP", "0.8"))
 
 
 # --- Ingress auth + rate limiting -----------------------------------------

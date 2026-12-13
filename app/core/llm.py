@@ -17,8 +17,11 @@ from app.core import config
 def get_llm() -> ChatAnthropic:
     """Return a process-wide singleton chat model.
 
-    Temperature is 0 because this platform generates SQL and statistical code:
-    we want deterministic, reproducible output, not creative variation.
+    No `temperature`: current Claude models reject it (400). Reproducibility no
+    longer depends on it anyway - code builds the SQL and the R estimator is a
+    fixed file, so the LLM only picks columns and writes a guarded summary.
+    Callers must use `with_structured_output(..., method="json_schema")`: the
+    default forced-tool-call mode is also rejected by current models.
     """
     if not config.ANTHROPIC_API_KEY:
         raise RuntimeError(
@@ -27,7 +30,6 @@ def get_llm() -> ChatAnthropic:
     return ChatAnthropic(
         model=config.ANTHROPIC_MODEL,
         api_key=config.ANTHROPIC_API_KEY,
-        temperature=0,
         max_tokens=4096,
         timeout=120,
         # Explicit, not inherited: the SDK retries transient failures (429, 5xx,

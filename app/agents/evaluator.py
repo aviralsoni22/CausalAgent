@@ -1,98 +1,122 @@
-"""Evaluator node.
+"""Evaluator node: validate the sandbox output, then apply the quality gates.
 
-Parses the strict JSON the R script printed to stdout, normalises it into the
-state's ``statistical_output`` contract, and applies the significance rule:
-a result is significant only when p_value <= 0.05.
+Everything from the sandbox is untrusted. The last stdout line must be a JSON
+object with EXACTLY the estimator's keys, each of the right type and range
+(FIX_PLAN §3.2), or the run fails without reporting anything. Only these
+validated numbers (plus one fixed method name) move on; the raw stdout is
+cleared from the state either way.
+
+Quality gates (FIX_PLAN §1.5) are decided here, in code: a result that fails one
+is still reported, but flagged so the reviewer writes a fixed, code-written
+summary instead of letting the AI narrate it.
 """
 from __future__ import annotations
 
 import json
-import re
+import math
 
 from app.agents.feedback import record_failure
+from app.core import config
 from app.core.sensitivity import e_value
 from app.core.state import CausalGraphState
 
 _SIGNIFICANCE_THRESHOLD = 0.05
 # Largest acceptable standardised mean difference after matching.
 _BALANCE_THRESHOLD = 0.1
-_JSON_OBJ = re.compile(r"\{.*\}")
+_METHODS = {"psm_matchit_lm", "covariate_adjusted_lm", "unadjusted_lm"}
+_KEYS = {"p_value", "ate", "std_error", "outcome_sd", "method", "n_used", "max_smd", "overlap"}
 
 
-def _opt_float(value) -> float | None:
-    """Coerce an R-emitted number (or null/missing) to float or None."""
-    if value is None:
+def _num(x, lo: float = -math.inf, hi: float = math.inf, optional: bool = False) -> float | None:
+    """A finite number in [lo, hi] (bools rejected), or None when optional."""
+    if x is None and optional:
         return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
+    if (
+        isinstance(x, bool) or not isinstance(x, (int, float))
+        or not math.isfinite(x) or not lo <= x <= hi
+    ):
+        raise ValueError("bad number")
+    return float(x)
 
 
-def _extract_json(stdout: str) -> dict:
-    """Pull the JSON object out of R's stdout.
+def parse_output(stdout: str, n_rows: int) -> dict:
+    """Validate the estimator's JSON line. Raises ValueError on anything off."""
+    lines = [ln for ln in stdout.splitlines() if ln.strip()]
+    raw = json.loads(lines[-1]) if lines else None
+    if not isinstance(raw, dict) or set(raw) != _KEYS:
+        raise ValueError("unexpected shape")
+    if raw["method"] not in _METHODS:
+        raise ValueError("unknown method")
+    n_used = raw["n_used"]
+    if isinstance(n_used, bool) or not isinstance(n_used, int) or not 0 < n_used <= n_rows:
+        raise ValueError("bad n_used")
+    return {
+        "p_value": _num(raw["p_value"], 0.0, 1.0),
+        "ate": _num(raw["ate"]),
+        "std_error": _num(raw["std_error"], 0.0),
+        "outcome_sd": _num(raw["outcome_sd"], 0.0),
+        "method": raw["method"],
+        "n_used": n_used,
+        "max_smd": _num(raw["max_smd"], 0.0, optional=True),
+        "overlap": _num(raw["overlap"], 0.0, 1.0, optional=True),
+    }
 
-    The contract asks R to print exactly one JSON line, but we scan from the
-    last line backwards so incidental warnings printed earlier do not break us.
-    """
-    for line in reversed([ln.strip() for ln in stdout.splitlines() if ln.strip()]):
-        match = _JSON_OBJ.search(line)
-        if match:
-            return json.loads(match.group(0))
-    raise ValueError(f"No JSON object found in R stdout:\n{stdout!r}")
+
+def quality_issues(stats: dict) -> list[str]:
+    """Code-decided reasons the estimate shouldn't be trusted (empty = OK)."""
+    issues = []
+    # ponytail: "any adjustment at all" is the most code can check today; whether
+    # the RIGHT confounders were chosen needs per-treatment rules (FIX_PLAN Phase 3).
+    if stats["method"] == "unadjusted_lm":
+        issues.append(
+            "no confounders were adjusted for, so the estimate is likely confounded"
+        )
+    if stats["overlap"] is not None and stats["overlap"] < config.MIN_OVERLAP:
+        issues.append(
+            f"only {stats['overlap']:.0%} of orders have comparable counterparts in the "
+            f"other group (need {config.MIN_OVERLAP:.0%})"
+        )
+    return issues
 
 
 def evaluator_node(state: CausalGraphState) -> dict:
     try:
-        raw = (state.get("statistical_output") or {}).get("raw_stdout", "")
-        parsed = _extract_json(raw)
-
-        p_value = float(parsed["p_value"])
-        ate = float(parsed["ate"])
-        is_significant = p_value <= _SIGNIFICANCE_THRESHOLD
-
-        output = {
-            "p_value": p_value,
-            "ate": ate,
-            "is_significant": is_significant,
-        }
-        # Preserve estimation provenance when the R script reported it.
-        if "method" in parsed:
-            output["method"] = parsed["method"]
-        if "n_used" in parsed:
-            output["n_used"] = parsed["n_used"]
-
-        # Post-match covariate balance. A common rule of thumb: a standardised
-        # mean difference under 0.1 indicates good balance. Balance is only
-        # meaningful when a matching method ran (max_smd is a real number); when
-        # max_smd is null — no matching, e.g. a covariate-adjusted lm — balance
-        # is N/A (None), NOT False, so we don't imply a non-matched estimate is
-        # "poorly balanced".
-        if "max_smd" in parsed:
-            max_smd = parsed["max_smd"]
-            output["max_smd"] = max_smd
-            output["balanced"] = (
-                float(max_smd) < _BALANCE_THRESHOLD if max_smd is not None else None
-            )
-
-        # Sensitivity to unobserved confounding (E-value), computed here rather
-        # than in the LLM-written R. Needs the SE of the treatment coefficient and
-        # the outcome SD; absent on older scripts, in which case e_value is None.
-        point, ci = e_value(
-            ate, _opt_float(parsed.get("std_error")), _opt_float(parsed.get("outcome_sd"))
-        )
-        if point is not None:
-            output["e_value"] = point
-            output["e_value_ci"] = ci
-
-        # Positivity / common-support overlap of the propensity scores (matched
-        # path only; null for covariate-adjusted/unadjusted lm).
-        if "overlap" in parsed:
-            output["overlap"] = _opt_float(parsed["overlap"])
-
-        return {
-            "statistical_output": output,
-            "current_status": "evaluated",
-        }
+        parsed = parse_output(state.get("sandbox_stdout") or "", state.get("n_rows") or 0)
     except Exception:
-        return record_failure(state, "evaluator", "eval_failed")
+        out = record_failure(
+            state, "evaluator", "eval_failed",
+            message="The model's output failed validation, so it was discarded.",
+        )
+        return {**out, "sandbox_stdout": None}
+
+    output = {
+        "p_value": parsed["p_value"],
+        "ate": parsed["ate"],
+        "is_significant": parsed["p_value"] <= _SIGNIFICANCE_THRESHOLD,
+        "std_error": parsed["std_error"],
+        # 95% range; scripts/benchmark.py measures how often it holds the truth.
+        "ci_low": parsed["ate"] - 1.96 * parsed["std_error"],
+        "ci_high": parsed["ate"] + 1.96 * parsed["std_error"],
+        "method": parsed["method"],
+        "n_used": parsed["n_used"],
+        "max_smd": parsed["max_smd"],
+        # Balance is only meaningful when matching ran; None means N/A, not False.
+        "balanced": (
+            parsed["max_smd"] < _BALANCE_THRESHOLD if parsed["max_smd"] is not None else None
+        ),
+        "overlap": parsed["overlap"],
+    }
+    # Sensitivity to unobserved confounding, computed here in Python.
+    point, ci = e_value(parsed["ate"], parsed["std_error"], parsed["outcome_sd"])
+    if point is not None:
+        output["e_value"] = point
+        output["e_value_ci"] = ci
+    issues = quality_issues(output)
+    if issues:
+        output["quality_issues"] = issues
+
+    return {
+        "statistical_output": output,
+        "sandbox_stdout": None,
+        "current_status": "evaluated",
+    }

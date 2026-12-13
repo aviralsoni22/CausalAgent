@@ -62,12 +62,12 @@ def test_transient_error_stays_retryable():
     assert out["current_status"] == "sql_failed"     # status unchanged
 
 
-def test_explicit_error_detail_is_never_classified():
-    # Sandbox failures pass error_detail; with no live exception they must keep
-    # the caller's status and a normal single increment.
+def test_code_written_message_is_never_classified():
+    # Sandbox failures pass a code-written message; with no live exception they
+    # keep the caller's status and a normal single increment.
     out = record_failure(
         {"errors": [], "retry_count": 0, "retries": {}},
-        "executor", "exec_failed_script", error_detail="stderr: boom",
+        "executor", "exec_failed_script", message="The statistical model failed on this data.",
     )
     assert out["current_status"] == "exec_failed_script"
     assert out["retries"]["executor"] == 1

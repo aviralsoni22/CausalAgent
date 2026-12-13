@@ -17,7 +17,6 @@ from app.worker import progress_meta
     [
         ("pending", "queued"),
         ("sql_done", "data extracted"),
-        ("r_generated", "model written"),
         ("executed", "model run"),
         ("evaluated", "results computed"),
         ("completed", "finalizing"),

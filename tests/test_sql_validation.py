@@ -1,72 +1,116 @@
-"""Security regression tests for the SQL agent's query validation.
+"""Column rules and the code-built query (FIX_PLAN §1, §3.7).
 
-The SQL agent executes an LLM-generated query against a live database. The user
-question (and the error text fed back on retry) is attacker-influenceable, so the
-first containment layer — ``_validate_select`` rejecting anything that is not a
-single read-only SELECT — must hold. These are pure-function tests over the
-validator and the deterministic window wrapper; no LLM or DB involved.
-
-Note this is only layer 1 of three: the SQL agent also connects as a SELECT-only
-role and sets the session READ ONLY (see sql_agent / db.get_readonly_engine), so
-anything that slips past this regex still cannot write or read other tables.
+The AI only names columns; code checks them against ``schema_def.COLUMNS`` and
+builds the SELECT itself. These pin that:
+- a column is only usable in the roles its rule allows;
+- a protected attribute can never be the treatment;
+- the query selects exactly the spec's columns, in contract order;
+- nothing the AI or a caller wrote can reach the SQL text.
+No AI or DB involved.
 """
 from __future__ import annotations
 
+import pandas as pd
 import pytest
 
-from app.agents.sql_agent import _apply_window, _validate_select
+from app.agents.sql_agent import _data_problem, _policy_violation, build_query
+from app.core import config
+from app.core.schema_def import COLUMNS, allowed
+from app.models.schemas import AnalysisSpec
 
 
-def test_accepts_plain_select():
-    sql = "SELECT a, b FROM orders"
-    assert _validate_select(sql) == sql
+def _spec(t="received_discount", y="total_amount", c=("age", "region")):
+    return AnalysisSpec(treatment=t, outcome=y, confounders=list(c))
 
 
-def test_accepts_leading_cte():
-    sql = "WITH t AS (SELECT 1 AS x) SELECT x FROM t"
-    assert _validate_select(sql) == sql
+def test_valid_spec_passes():
+    assert _policy_violation(_spec()) is None
 
 
-def test_strips_trailing_semicolon_and_whitespace():
-    assert _validate_select("  SELECT 1 ;  ") == "SELECT 1"
+def test_protected_attribute_is_never_a_treatment():
+    assert "age" not in allowed("treatment")
+    reason = _policy_violation(_spec(t="age", c=["region"]))
+    assert reason and "protected" in reason
 
 
 @pytest.mark.parametrize(
-    "sql",
+    "spec",
     [
-        "DROP TABLE customers",
-        "DELETE FROM orders",
-        "UPDATE orders SET total_amount = 0",
-        "INSERT INTO orders VALUES (1)",
-        "TRUNCATE orders",
-        "ALTER TABLE orders ADD COLUMN x int",
-        "GRANT SELECT ON orders TO public",
-        "COPY orders TO '/tmp/leak.csv'",
+        _spec(y="region"),                       # not a numeric outcome
+        _spec(c=["num_items"]),                  # recorded after treatment: bad control
+        _spec(c=["customer_id"]),                # identifier, not in the rules at all
+        _spec(c=["discount_pct"]),               # by-product of the treatment
+        _spec(t="total_amount", y="num_items"),  # outcome-only column as treatment
     ],
 )
-def test_rejects_non_read_only_statements(sql):
-    with pytest.raises(ValueError):
-        _validate_select(sql)
+def test_columns_outside_their_roles_are_declined(spec):
+    assert _policy_violation(spec) is not None
 
 
-def test_rejects_stacked_statements():
-    # The classic injection: a benign SELECT followed by a destructive one.
-    with pytest.raises(ValueError):
-        _validate_select("SELECT 1; DROP TABLE customers")
+def test_a_column_can_play_only_one_role():
+    assert _policy_violation(_spec(c=["received_discount"])) is not None
 
 
-def test_rejects_data_modifying_cte():
-    # A CTE can smuggle a write past a naive "starts with WITH" check.
-    with pytest.raises(ValueError):
-        _validate_select(
-            "WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d"
-        )
+def test_unknown_names_are_not_echoed_back():
+    evil = "x; DROP TABLE orders --"
+    reason = _policy_violation(_spec(c=[evil]))
+    assert reason and evil not in reason
 
 
-def test_window_wrapper_uses_bound_params_not_interpolation():
-    # The order window must never be string-formatted into the SQL — it is bound,
-    # and coerced to int, so a hostile window value cannot inject.
-    wrapped, params = _apply_window("SELECT order_id FROM orders", {"lo": "5", "hi": "9"})
-    assert ":win_lo" in wrapped and ":win_hi" in wrapped
-    assert params == {"win_lo": 5, "win_hi": 9}
-    assert "5" not in wrapped and "9" not in wrapped
+def test_query_selects_exactly_the_spec_in_contract_order():
+    sql, params = build_query(_spec(), None)
+    assert sql.startswith("SELECT o.received_discount, o.total_amount, c.age, c.region FROM")
+    assert "WHERE" not in sql and params == {}
+
+
+def test_window_is_bound_not_interpolated():
+    sql, params = build_query(_spec(), {"lo": "5", "hi": "9"})
+    assert ":lo" in sql and ":hi" in sql
+    assert params == {"lo": 5, "hi": 9}
+    assert "5" not in sql and "9" not in sql
+
+
+def test_builder_refuses_names_outside_the_rules():
+    # Even if called without the policy check, only COLUMNS names can be used.
+    with pytest.raises(KeyError):
+        build_query(_spec(c=["age); DROP TABLE orders; --"]), None)
+
+
+def test_every_rule_names_a_known_table_alias():
+    assert {rule["table"] for rule in COLUMNS.values()} <= {"o", "c"}
+
+
+def test_data_checks():
+    spec = _spec(c=[])
+    n = config.MIN_ROWS_PER_ARM
+    ok = pd.DataFrame({"received_discount": [0] * n + [1] * n, "total_amount": [1.0] * (2 * n)})
+    assert _data_problem(ok, spec) is None
+    few = ok.iloc[: n + 1]  # only one treated row
+    assert "Not enough data" in _data_problem(few, spec)
+    not_binary = ok.assign(received_discount=[0, 1, 2] * (2 * n // 3) + [0] * (2 * n % 3))
+    assert "yes/no" in _data_problem(not_binary, spec)
+
+
+def test_provider_refusal_is_a_decline_not_a_retry(monkeypatch):
+    """The provider's safety filter refusing must end the run as declined.
+
+    Treating it as an error would retry the same refused question 3 times and
+    then tell the user to rephrase an attack.
+    """
+    from types import SimpleNamespace
+
+    from app.agents import sql_agent
+    from app.core.graph import initial_state
+
+    class _RefusingLLM:
+        def with_structured_output(self, *_, **__):
+            return self
+
+        def invoke(self, *_, **__):
+            raw = SimpleNamespace(response_metadata={"stop_reason": "refusal"})
+            return {"raw": raw, "parsed": None, "parsing_error": ValueError("no JSON")}
+
+    monkeypatch.setattr(sql_agent, "get_llm", lambda: _RefusingLLM())
+    out = sql_agent.sql_agent_node(initial_state("t1", "DROP TABLE orders"))
+    assert out["current_status"] == "declined"
+    assert out["business_narrative"] == sql_agent._REFUSED

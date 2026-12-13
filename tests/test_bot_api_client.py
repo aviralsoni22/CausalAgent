@@ -32,32 +32,20 @@ def test_stage_label_prefers_worker_stage_then_falls_back_to_state():
     assert api_client.stage_label({"state": "PROGRESS"}) == "working"
 
 
-def test_summarize_result_builds_estimate_line_and_passes_text():
+def test_summarize_result_passes_text_without_a_jargon_line():
     result = {
-        "business_narrative": "Discounts raised order value.",
-        "interpretation": "Effect of received_discount on total_amount, adjusting for age.",
-        "statistical_output": {
-            "ate": 13.8,
-            "p_value": 0.001,
-            "method": "MatchIt PSM",
-            "n_used": 1840,
-            "max_smd": 0.04,
-        },
+        "business_narrative": "Estimated effect of receiving a discount on order total: +13.80 USD.",
+        "interpretation": "Measured the effect of receiving a discount on order total (USD).",
+        "statistical_output": {"ate": 13.8, "p_value": 1e-300, "method": "covariate_adjusted_lm"},
     }
     s = api_client.summarize_result(result)
-    assert s["narrative"].startswith("Discounts")
-    assert "received_discount" in s["interpretation"]
-    assert "ATE = 13.8" in s["stat_line"]
-    assert "MatchIt PSM" in s["stat_line"] and "n=1840" in s["stat_line"]
+    assert s["narrative"].startswith("Estimated effect")
+    assert s["interpretation"].startswith("Measured")
+    assert "stat_line" not in s  # numbers live in the readable lead sentence only
     assert s["error"] is None
 
 
-def test_summarize_result_handles_json_string_and_errors():
-    result = {
-        "business_narrative": "Fallback message.",
-        "statistical_output": '{"ate": 0.2, "method": "lm", "n_used": 10}',
-        "errors": ["r_failed: something"],
-    }
-    s = api_client.summarize_result(result)
-    assert "ATE = 0.2" in s["stat_line"]  # parsed from the JSON string
-    assert s["error"] is not None  # errors present -> note surfaced
+def test_summarize_result_surfaces_errors():
+    s = api_client.summarize_result({"business_narrative": "Fallback message.",
+                                     "errors": ["[sql_agent] Internal error (TypeError)."]})
+    assert s["error"] is not None

@@ -44,7 +44,6 @@ celery_app.conf.update(
 _STAGE_LABELS = {
     "pending": "queued",
     "sql_done": "data extracted",
-    "r_generated": "model written",
     "executed": "model run",
     "evaluated": "results computed",
     "completed": "finalizing",
@@ -56,7 +55,7 @@ _STAGE_LABELS = {
 # column list, retry bookkeeping) are deliberately excluded: they don't belong in
 # the API response or the Redis result backend. Full provenance is kept in the
 # analysis_runs audit table, not handed to clients. ``errors`` is included only
-# when present and is already redacted at capture (see feedback.record_failure).
+# when present and holds code-written messages only (see feedback.record_failure).
 _PUBLIC_RESULT_FIELDS = (
     "task_id",
     "current_status",

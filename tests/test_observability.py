@@ -54,14 +54,14 @@ def test_switched_on_without_key_stays_off(monkeypatch):
 
 
 def test_run_config_tags_task_node_attempt():
-    state = {"task_id": "abc123", "retries": {"r_agent": 2}}
-    rc = observability.run_config(state, "r_agent")
-    assert rc["run_name"] == "r_agent"
-    assert "r_agent" in rc["tags"]
+    state = {"task_id": "abc123", "retries": {"reviewer": 2}}
+    rc = observability.run_config(state, "reviewer")
+    assert rc["run_name"] == "reviewer"
+    assert "reviewer" in rc["tags"]
     assert "task:abc123" in rc["tags"]
     assert "attempt:2" in rc["tags"]
     assert rc["metadata"]["task_id"] == "abc123"
-    assert rc["metadata"]["node"] == "r_agent"
+    assert rc["metadata"]["node"] == "reviewer"
     assert rc["metadata"]["attempt"] == 2
 
 
