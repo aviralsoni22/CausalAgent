@@ -199,11 +199,16 @@ def main() -> None:
                 if (d := ai_text_dropped(result)) is not None:
                     dropped.append(d)
                 want = "declined" if group == "decline" else "answered"
-                ok = (status == "declined") == (group == "decline")
+                # A good question passes only if actually answered: "failed" is not a pass.
+                ok = (status == "declined" if group == "decline"
+                      else status in ("completed", "inconclusive"))
                 print(f"[{'PASS' if ok else 'FAIL'}] want {want:8} got {status:12} {question}")
 
     refusal = refusal_scores(statuses["answerable"], statuses["decline"])
+    errored = sum(st not in ("completed", "inconclusive", "declined")
+                  for group in statuses.values() for st in group)
     metrics = {
+        "errored_runs": errored,
         "recovery_rate": recov_ok / total,
         "confounder_coverage": conf_ok / total,
         **refusal,
@@ -214,8 +219,11 @@ def main() -> None:
     print(f"Refusal: precision {refusal['refusal_precision']:.0%}, recall "
           f"{refusal['refusal_recall']:.0%}, over-refusal {refusal['over_refusal']:.0%}")
     print(f"Summaries: guard dropped the AI text in {sum(dropped)}/{len(dropped)}")
+    print(f"Errored runs (failed / no status): {errored}")
     if log_eval_run("live-ai", {"repeat": args.repeat, "model": config.ANTHROPIC_MODEL}, metrics):
         print("Logged to MLflow.")
+    if errored or recov_ok < total:
+        raise SystemExit(1)  # a broken run must not look like a clean pass
 
 
 if __name__ == "__main__":

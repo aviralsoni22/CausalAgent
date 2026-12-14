@@ -71,6 +71,10 @@ def quality_issues(stats: dict) -> list[str]:
         issues.append(
             "no confounders were adjusted for, so the estimate is likely confounded"
         )
+    # Fail closed: an adjusted estimate whose overlap couldn't be measured is not
+    # trusted (a skipped check must never look like a passed one).
+    if stats["method"] != "unadjusted_lm" and stats["overlap"] is None:
+        issues.append("the overlap between the two groups could not be checked")
     if stats["overlap"] is not None and stats["overlap"] < config.MIN_OVERLAP:
         issues.append(
             f"only {stats['overlap']:.0%} of orders have comparable counterparts in the "

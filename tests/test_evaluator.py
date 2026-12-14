@@ -57,6 +57,13 @@ def test_no_adjustment_is_flagged_by_code():
     assert any("no confounders" in i for i in stats["quality_issues"])
 
 
+def test_unmeasured_overlap_fails_closed():
+    # Gap found in the Phase 1 check: if overlap couldn't be measured, the gate
+    # was skipped and the run looked "completed".
+    stats = _ok(overlap=None)
+    assert any("could not be checked" in i for i in stats["quality_issues"])
+
+
 def test_low_overlap_is_flagged_by_code():
     stats = _ok(overlap=config.MIN_OVERLAP - 0.1)
     assert stats["quality_issues"]

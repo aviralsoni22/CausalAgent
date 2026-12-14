@@ -29,29 +29,31 @@ overlap <- NA
 
 if (length(confounders) > 0) {
   method <- "covariate_adjusted_lm"
-  matched <- tryCatch({
-    suppressPackageStartupMessages(library(MatchIt))
-    m <- matchit(as.formula(paste(treat, "~", paste(confounders, collapse = " + "))),
-                 data = df, method = "nearest")
-    s <- summary(m)$sum.matched
-    # Positivity: share of units whose propensity lies in the range both groups share.
-    ps <- m$distance
+  ps_formula <- as.formula(paste(treat, "~", paste(confounders, collapse = " + ")))
+
+  # Positivity: share of units whose propensity lies in the range both groups
+  # share. Its own logistic model (the one MatchIt uses by default), so the
+  # overlap gate never depends on matching succeeding.
+  overlap <- tryCatch({
+    ps <- fitted(glm(ps_formula, family = binomial, data = df))
     tr <- df[[treat]] == 1
     lo <- max(min(ps[tr]), min(ps[!tr]))
     hi <- min(max(ps[tr]), max(ps[!tr]))
-    list(data = match.data(m),
-         smd = max(abs(s[, "Std. Mean Diff."]), na.rm = TRUE),
-         overlap = mean(ps >= lo & ps <= hi))
+    mean(ps >= lo & ps <= hi)
+  }, error = function(e) NA)
+
+  matched <- tryCatch({
+    suppressPackageStartupMessages(library(MatchIt))
+    m <- matchit(ps_formula, data = df, method = "nearest")
+    s <- summary(m)$sum.matched
+    list(data = match.data(m), smd = max(abs(s[, "Std. Mean Diff."]), na.rm = TRUE))
   }, error = function(e) NULL)
 
-  if (!is.null(matched)) {
-    overlap <- matched$overlap
-    # Balance gate: only trust the matched estimate if matching balanced the groups.
-    if (is.finite(matched$smd) && matched$smd < 0.1) {
-      method <- "psm_matchit_lm"
-      data_used <- matched$data
-      max_smd <- matched$smd
-    }
+  # Balance gate: only trust the matched estimate if matching balanced the groups.
+  if (!is.null(matched) && is.finite(matched$smd) && matched$smd < 0.1) {
+    method <- "psm_matchit_lm"
+    data_used <- matched$data
+    max_smd <- matched$smd
   }
 }
 
