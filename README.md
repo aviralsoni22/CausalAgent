@@ -66,6 +66,7 @@ CausalAgent/
 │   ├── core/
 │   │   ├── graph.py             # LangGraph orchestrator: agents + conditional retry/fallback edges
 │   │   ├── state.py             # CausalGraphState: the shared run state
+│   │   ├── datasets.py          # loads + checks datasets/*.toml (column rules, joins, required confounders)
 │   │   ├── db.py                # trusted-write engine + least-privilege read-only engine (causal_ro)
 │   │   ├── security.py          # X-API-Key auth + per-caller fixed-window rate limit
 │   │   ├── sensitivity.py       # E-value + overlap (positivity), computed deterministically
@@ -82,10 +83,11 @@ CausalAgent/
 │   └── sim/
 │       ├── effects.py           # confounded multi-treatment generator (TRUE_EFFECTS = ground truth)
 │       └── routes.py            # env-gated /sim emit/truth/storefront routes
+├── datasets/                    # one manifest per dataset: ecommerce.toml, lalonde.toml (+ lalonde.csv)
 ├── sandbox/
 │   └── main.py                  # isolated Rscript-over-HTTP: no DB creds, no LLM, egress locked, non-root
 ├── scripts/
-│   ├── seed_db.py               # create schema, 3000 rows, planted effects, the causal_ro role
+│   ├── seed_db.py               # seed both datasets + the causal_ro role (grants from the manifests)
 │   ├── benchmark.py             # causal-accuracy benchmark + CI gate (no AI)
 │   ├── eval_agent.py            # live identification/recovery/refusal eval vs planted truth
 │   ├── redteam_agent.py         # live prompt-injection red-team (3/3 contained)
@@ -192,6 +194,16 @@ The simulator (`app/sim/effects.py`) is the source of truth for both the bulk se
 | `saw_banner` | loyalty_tier | **0.0 (placebo)** | ~+3 (spurious) | ~0, "not significant" |
 
 The placebo row is the point: a naive look shows gold customers see the banner *and* spend more, so it looks like the banner works. The agent adjusts that away and reports no evidence. That is causal reasoning, not curve-fitting. Tolerance is roughly ±4 per seed (Gaussian noise wiggles the exact number); the story (recovers the real effect, rejects the placebo) is stable.
+
+**A second, real dataset: LaLonde job training** (`datasets/lalonde.toml`, pass `"dataset": "lalonde"` to `/analyze`). Added with a manifest only, no code. 614 people; did a 1976 training programme raise 1978 earnings? Code adds the 7 required pre-training confounders, whatever was asked:
+
+| | Effect on 1978 earnings |
+|---|---|
+| Naive gap (trainees vs others) | −635 USD (wrong sign) |
+| **This system** (regression adjustment) | **+1,548 USD**, 95% range +17 to +3,080 |
+| Randomised experiment (the real answer) | ≈ +1,794 USD, inside our range |
+
+Race and age are tagged `protected`: usable as confounders, never as the treatment.
 
 **Causal-accuracy benchmark** (no AI, runs in CI): **`scripts/benchmark.py`** runs the real estimator on 480 simulated datasets with a known answer (effects 0/2/5/14 USD, 300–3000 orders, weak/strong confounding, straight/curved relationships):
 

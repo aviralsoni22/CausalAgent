@@ -10,7 +10,7 @@ import logging
 
 from celery import Celery
 
-from app.core import config
+from app.core import config, datasets
 from app.core.cleanup import purge_extracted_data
 from app.core.graph import compiled_graph, initial_state
 from app.core.observability import configure_tracing, log_causal_run
@@ -58,6 +58,7 @@ _STAGE_LABELS = {
 # when present and holds code-written messages only (see feedback.record_failure).
 _PUBLIC_RESULT_FIELDS = (
     "task_id",
+    "dataset",
     "current_status",
     "analysis_spec",       # machine-readable identification (treatment/outcome/...)
     "interpretation",      # the same, in plain language, for human verification
@@ -93,6 +94,7 @@ def run_causal_analysis(
     user_query: str,
     analysis_spec: dict | None = None,
     window: dict | None = None,
+    dataset: str = datasets.DEFAULT,
 ) -> dict:
     """Run the full SQL -> R -> evaluate -> review pipeline for one query.
 
@@ -105,6 +107,7 @@ def run_causal_analysis(
         user_query=user_query,
         analysis_spec=analysis_spec,
         window=window,
+        dataset=dataset,
     )
     try:
         # Stream rather than invoke so we can publish each stage as the graph

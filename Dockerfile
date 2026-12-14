@@ -24,6 +24,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONPATH=/app
 
 COPY app ./app
+COPY datasets ./datasets
 COPY scripts ./scripts
 
 EXPOSE 8000

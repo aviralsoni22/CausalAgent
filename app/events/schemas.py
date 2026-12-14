@@ -4,7 +4,7 @@ An ``OrderEvent`` is one e-commerce order as it happens. It is deliberately
 self-contained — it carries the customer attributes (age, region) alongside the
 order so the consumer can populate the existing ``customers`` and ``orders``
 data-mart tables without a separate customer feed. The fields mirror
-``app.core.schema_def`` so the streamed data is queryable by the unchanged SQL
+``datasets/ecommerce.toml`` so the streamed data is queryable by the unchanged SQL
 agent.
 
 Per Architecture Rule 2 these events are operational records, not LLM input:

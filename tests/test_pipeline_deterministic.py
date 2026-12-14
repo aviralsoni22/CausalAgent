@@ -40,10 +40,11 @@ def services_up():
         pytest.skip(f"Stack not available ({exc}). Run docker compose up + seed_db.")
 
 
-def run_pipeline(spec: dict) -> dict:
+def run_pipeline(spec: dict, dataset: str = "ecommerce") -> dict:
     """Drive the real sql_agent -> executor -> evaluator and return the state."""
     task_id = f"pytest_{uuid.uuid4().hex}"
-    state = initial_state(task_id, f"Effect of {spec['treatment']}?", analysis_spec=spec)
+    state = initial_state(task_id, f"Effect of {spec['treatment']}?", analysis_spec=spec,
+                          dataset=dataset)
     try:
         for node in (sql_agent_node, executor_node, evaluator_node):
             state.update(node(state))
@@ -87,8 +88,36 @@ def test_protected_treatment_is_declined_before_any_query(services_up):
     assert state["sql_query"] is None
 
 
-def test_unadjusted_estimate_is_flagged_not_trusted(services_up):
-    """Cross-check: with no confounders the discount effect came out +18.3 (true +14)."""
+def test_code_adds_the_required_confounder(services_up):
+    """Phase 1 cross-check: with no confounders the discount effect came out +18.3
+    (true +14). The manifest now makes code add the treatment's required
+    confounder (age), whatever the caller or AI chose."""
     state = run_pipeline({"treatment": "received_discount", "outcome": "total_amount", "confounders": []})
-    assert state["current_status"] == "evaluated"
-    assert any("no confounders" in i for i in state["statistical_output"]["quality_issues"])
+    assert state["current_status"] == "evaluated", state["errors"]
+    assert state["analysis_spec"]["confounders"] == ["age"]
+    assert abs(state["statistical_output"]["ate"] - 14.0) < 1.5
+
+
+def test_second_dataset_lalonde_end_to_end(services_up):
+    """Phase 3 proof: a very different dataset runs with a manifest only, no code.
+
+    Code adds all 7 required pre-training confounders. The regression answer is
+    the textbook +1,548 USD (the naive gap is -635), and its 95% range holds the
+    randomised experiment's answer, about +1,794 USD.
+    """
+    state = run_pipeline({"treatment": "treat", "outcome": "re78", "confounders": []},
+                         dataset="lalonde")
+    assert state["current_status"] == "evaluated", state["errors"]
+    assert set(state["analysis_spec"]["confounders"]) == {
+        "age", "educ", "race", "married", "nodegree", "re74", "re75"}
+    stats = state["statistical_output"]
+    assert abs(stats["ate"] - 1548.24) < 1.0, stats
+    assert stats["ci_low"] < 1794 < stats["ci_high"], stats
+    assert state["sql_query"].endswith("FROM lalonde l")
+
+
+def test_protected_race_is_never_a_treatment(services_up):
+    state = run_pipeline({"treatment": "race", "outcome": "re78", "confounders": []},
+                         dataset="lalonde")
+    assert state["current_status"] == "declined"
+    assert state["sql_query"] is None

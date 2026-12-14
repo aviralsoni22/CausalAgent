@@ -17,14 +17,14 @@ from datetime import date, timedelta
 import pandas as pd
 from sqlalchemy import text
 
-from app.core import config
+from app.core import config, datasets
 from app.core.db import get_engine
 from app.core.schema_def import DDL
 from app.sim import effects
 
-# Tables the read-only analytics role is allowed to SELECT — exactly the three
-# the SQL agent needs, and nothing else.
-_ANALYTICS_TABLES = ("customers", "orders", "marketing_exposures")
+# Tables the read-only analytics role may SELECT: exactly those the dataset
+# manifests list, and nothing else.
+_ANALYTICS_TABLES = tuple(t for ds in datasets.DATASETS.values() for t in ds.tables)
 
 N_CUSTOMERS = 3000
 RNG_SEED = 42
@@ -82,7 +82,7 @@ def _build_frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
 def grant_readonly_role(engine) -> None:
     """Create/refresh the least-privilege role the SQL agent connects as.
 
-    Idempotent. Granted SELECT on exactly the three analytics tables and nothing
+    Idempotent. Granted SELECT on exactly the manifests' tables and nothing
     else — not the audit (``analysis_runs``) or ingest-state tables, no writes,
     no superuser functions. Run as an owner/admin connection (the seed engine).
     """
@@ -130,6 +130,14 @@ def main() -> None:
         f"Seeded {len(customers)} customers, {len(orders)} orders, "
         f"{len(exposures)} exposures. Planted ATEs (USD): {planted}."
     )
+
+    # Datasets shipped as a CSV (e.g. LaLonde): one file into their one table.
+    for ds in datasets.DATASETS.values():
+        if ds.seed_csv:
+            (table,) = ds.tables
+            df = pd.read_csv(datasets.DIR / ds.seed_csv)
+            df.to_sql(table, engine, if_exists="replace", index=False)
+            print(f"Seeded dataset {ds.name!r}: {len(df)} {ds.row_noun} into {table}.")
 
     # Provision the least-privilege role the SQL agent uses for extraction.
     grant_readonly_role(engine)

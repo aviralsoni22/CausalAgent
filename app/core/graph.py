@@ -27,6 +27,7 @@ from app.agents.executor import executor_node
 from app.agents.reviewer import reviewer_node
 from app.agents.sql_agent import sql_agent_node
 from app.core import config
+from app.core import datasets
 from app.core.state import CausalGraphState
 
 
@@ -35,9 +36,9 @@ from app.core.state import CausalGraphState
 # becomes "here's what to try" instead of a traceback dump.
 _FAILURE_GUIDANCE = {
     "sql_failed": (
-        "I couldn't turn your question into an analysis over the order data. Try "
+        "I couldn't turn your question into an analysis over this data. Try "
         "naming the outcome metric and the yes/no intervention explicitly, e.g. "
-        "'did receiving a discount raise order total?'"
+        "'did <intervention> raise <outcome>?'"
     ),
     "exec_failed_script": (
         "The statistical model couldn't run on the data for this question; the "
@@ -169,6 +170,7 @@ def initial_state(
     user_query: str,
     analysis_spec: dict | None = None,
     window: dict | None = None,
+    dataset: str = datasets.DEFAULT,
 ) -> CausalGraphState:
     """Build a fresh state for a new task.
 
@@ -182,6 +184,7 @@ def initial_state(
     return CausalGraphState(
         task_id=task_id,
         user_query=user_query,
+        dataset=dataset,
         analysis_spec=analysis_spec,
         window=window,
         sql_query=None,

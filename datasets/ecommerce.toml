@@ -1,0 +1,81 @@
+# E-commerce demo data mart (FIX_PLAN §2). Everything the pipeline knows about
+# this dataset is here; the code enforces it (FIX_PLAN §1).
+#
+# Column fields:
+#   table                 alias used in `from`
+#   roles                 treatment / outcome / confounder
+#   about                 the description the AI sees
+#   label                 plain name shown to people
+#   unit                  outcomes only: unit an effect is reported in
+#   protected             never allowed as the treatment
+#   measured = "after"    recorded after the treatment: never a confounder (bad control)
+#   required_confounders  treatments only: code always adjusts for these, whatever
+#                         the AI or caller chose. Written by someone who knows how
+#                         the treatment was assigned (here: the simulator's design).
+#
+# Not listed = invisible to the AI: ids, dates, discount_pct (a by-product of the
+# discount, so it would perfectly predict it), marketing_exposures (not one row
+# per order).
+
+description = "e-commerce order data (one row per order)"
+row_noun = "orders"
+from = "FROM orders o JOIN customers c ON o.customer_id = c.customer_id"
+tables = ["customers", "orders", "marketing_exposures"]
+# Streamed events analyse one batch at a time: rows with this column in (lo, hi].
+window_column = "o.order_id"
+
+[columns.received_discount]
+table = "o"
+roles = ["treatment", "confounder"]
+about = "1 if a discount was applied to the order, else 0"
+label = "receiving a discount"
+required_confounders = ["age"]
+
+[columns.ui_variant_b]
+table = "o"
+roles = ["treatment", "confounder"]
+about = "1 if the order used checkout UI variant B, else 0"
+label = "checkout variant B"
+required_confounders = ["region"]
+
+[columns.saw_banner]
+table = "o"
+roles = ["treatment", "confounder"]
+about = "1 if a free-shipping banner was shown, else 0"
+label = "seeing the free-shipping banner"
+required_confounders = ["loyalty_tier"]
+
+[columns.total_amount]
+table = "o"
+roles = ["outcome"]
+measured = "after"
+about = "final order value in USD"
+label = "order total"
+unit = "USD"
+
+[columns.num_items]
+table = "o"
+roles = ["outcome"]
+measured = "after"
+about = "number of items in the order"
+label = "items per order"
+unit = "items"
+
+[columns.age]
+table = "c"
+roles = ["confounder"]
+protected = true
+about = "customer age in years"
+label = "age"
+
+[columns.region]
+table = "c"
+roles = ["confounder"]
+about = "customer region: one of NA, EU, APAC, LATAM"
+label = "region"
+
+[columns.loyalty_tier]
+table = "c"
+roles = ["confounder"]
+about = "customer loyalty tier: bronze, silver or gold"
+label = "loyalty tier"

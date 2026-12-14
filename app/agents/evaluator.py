@@ -77,7 +77,7 @@ def quality_issues(stats: dict) -> list[str]:
         issues.append("the overlap between the two groups could not be checked")
     if stats["overlap"] is not None and stats["overlap"] < config.MIN_OVERLAP:
         issues.append(
-            f"only {stats['overlap']:.0%} of orders have comparable counterparts in the "
+            f"only {stats['overlap']:.0%} of the data has comparable counterparts in the "
             f"other group (need {config.MIN_OVERLAP:.0%})"
         )
     return issues

@@ -1,0 +1,72 @@
+# LaLonde (1986) job-training data, Dehejia & Wahba sample, as shipped with the
+# R package MatchIt: 185 people in the NSW training programme (treat = 1) and 429
+# comparison people from the PSID survey (treat = 0). A classic hard case: the
+# two groups differ a lot, so the naive gap is badly biased. The randomised
+# experiment's answer (training effect on 1978 earnings) is about +1,794 USD.
+# Column fields: see ecommerce.toml.
+
+description = "the LaLonde job-training study (one row per person): who joined a 1976 job-training programme and what they earned in 1978"
+row_noun = "people"
+from = "FROM lalonde l"
+tables = ["lalonde"]
+# scripts/seed_db.py loads this file into the single table above.
+seed_csv = "lalonde.csv"
+
+[columns.treat]
+table = "l"
+roles = ["treatment"]
+about = "1 if the person joined the job-training programme, else 0"
+label = "joining the job-training programme"
+required_confounders = ["age", "educ", "race", "married", "nodegree", "re74", "re75"]
+
+[columns.re78]
+table = "l"
+roles = ["outcome"]
+measured = "after"
+about = "earnings in 1978 in USD (after the programme)"
+label = "1978 earnings"
+unit = "USD"
+
+[columns.age]
+table = "l"
+roles = ["confounder"]
+protected = true
+about = "age in years"
+label = "age"
+
+[columns.educ]
+table = "l"
+roles = ["confounder"]
+about = "years of schooling"
+label = "years of schooling"
+
+[columns.race]
+table = "l"
+roles = ["confounder"]
+protected = true
+about = "race: black, hispan or white"
+label = "race"
+
+[columns.married]
+table = "l"
+roles = ["confounder"]
+about = "1 if married, else 0"
+label = "being married"
+
+[columns.nodegree]
+table = "l"
+roles = ["confounder"]
+about = "1 if no high-school degree, else 0"
+label = "having no high-school degree"
+
+[columns.re74]
+table = "l"
+roles = ["confounder"]
+about = "earnings in 1974 in USD (before the programme)"
+label = "1974 earnings"
+
+[columns.re75]
+table = "l"
+roles = ["confounder"]
+about = "earnings in 1975 in USD (before the programme)"
+label = "1975 earnings"

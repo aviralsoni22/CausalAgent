@@ -1,6 +1,6 @@
 # CausalAgent — Fix Plan
 
-Status: **Phase 1 (§1 + §3) done and cross-checked 2026-12-13.** 131 tests, live AI eval 4/4, red-team 3/3, 9 live attacks handled. Open: right-confounder choice → Phase 3.
+Status: **Phase 1 (§1 + §3) done and cross-checked 2026-12-13. Phase 2 (§4 eval) built. Phase 3 (§2 datasets) done and cross-checked 2026-12-14**: 10 attacks blocked, 10/10 live questions on both datasets, live eval 4/4, red-team 3/3; 2 manifest-loading bugs found and fixed.
 §2 and §4 still open. Written 2026-12-12 after a code review.
 
 ### Phase 1 status (§1 + §3)
@@ -34,6 +34,26 @@ Status: **Phase 1 (§1 + §3) done and cross-checked 2026-12-13.** 131 tests, li
 | Target numbers | **Proposed, need agreement**: coverage ≥ 90%, type I ≤ 10%, abs bias ≤ 0.5 USD, power ≥ 80% and sign ≥ 95% for effects ≥ 5 USD, 0 failed runs | `benchmark.TARGETS` |
 
 **Finding:** matching (MatchIt) was used in **0 of 480** benchmark runs and in none of the live runs: 1:1 nearest-neighbour matching never reaches the balance bar (SMD < 0.1), so the estimator always falls back to covariate-adjusted regression. The numbers above are the regression's. Either make matching work (caliper / with replacement) or remove it and say "regression adjustment" in the docs.
+
+### Phase 3 status (§2 datasets), 2026-12-14
+| Item | Status | Where |
+|---|---|---|
+| 2.1 One manifest per dataset | Done, TOML (Python reads it with no new library): joins, row noun, window column, tables, per-column rules | `datasets/*.toml`, `app/core/datasets.py` |
+| Manifest checked at load | Done: names are plain identifiers, known roles, required confounders must be allowed confounders; else the app won't start | `datasets.load` |
+| 1.6 Right confounders | Done: per-treatment `required_confounders`, added by code before the policy check (zero confounders no longer possible for a listed treatment) | `sql_agent_node` |
+| 1.7 Bad-control tag | Done: `measured = "after"` → never a confounder | `Dataset.allowed` |
+| 2.3 Read-only grants from manifests | Done | `scripts/seed_db.py` |
+| 2.4 Window column + row noun from manifest | Done (no window column → a window is refused) | `build_query`, reviewer, SQL agent |
+| Caller picks the dataset, never the AI | Done: `/analyze` `dataset` field, unknown → 422; stored in the audit table and result | `app/main.py`, `persistence.py` |
+| 2.7 Second dataset | Done: LaLonde (614 people). +1,548 USD (textbook regression answer, matched by an independent recompute); naive −635; experiment ≈ +1,794 is inside the 95% range | `datasets/lalonde.*`, `test_pipeline_deterministic.py` |
+| 2.2 Column list from the live DB | Skipped: the manifest is the list, and a wrong column fails the code-built query. Add a DB check if manifests start drifting | — |
+| 2.5 Stream adapter per dataset | Skipped: only the e-commerce demo streams | — |
+| 2.6 More methods (binary outcome, diff-in-diff) | Skipped: a 0/1 outcome already runs as a linear-probability (risk difference) model; diff-in-diff needs a dataset that has before/after data | — |
+| Discord bot dataset choice | Not done: the bot asks about e-commerce only | — |
+
+Cross-check fixes: a manifest with no allowed treatment/outcome (every decline message crashed) or a treatment that requires itself (every run declined) is now refused at load.
+
+Matching on LaLonde: also not used (balance bar not reached), same as the benchmark finding above.
 
 Known trade-offs: the sandbox lock serialises R runs (fine at demo scale); the
 summary guard can reject an honest summary (then the code-written one is used,

@@ -11,6 +11,9 @@ from typing import TypedDict, Optional, List, Dict, Any
 class CausalGraphState(TypedDict):
     task_id: str
     user_query: str
+    # Which dataset manifest (datasets/<name>.toml) this run analyses. Chosen by
+    # the caller and validated at the API; never by the AI.
+    dataset: str
     # Explicit, auditable causal identification: which column is the treatment,
     # which is the outcome, and which are confounders to adjust for. Decided
     # once (by the caller or the SQL agent's AI), checked against the column

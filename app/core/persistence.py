@@ -22,6 +22,7 @@ _DDL = """
 CREATE TABLE IF NOT EXISTS analysis_runs (
     task_id            TEXT PRIMARY KEY,
     user_query         TEXT,
+    dataset            TEXT,
     analysis_spec      JSONB,
     sql_query          TEXT,
     r_script           TEXT,
@@ -34,20 +35,24 @@ CREATE TABLE IF NOT EXISTS analysis_runs (
 )
 """
 
-# Idempotent so a table created before analysis_spec existed gets the column.
-_MIGRATE = "ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS analysis_spec JSONB"
+# Idempotent so a table created before these columns existed gets them.
+_MIGRATE = (
+    "ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS analysis_spec JSONB, "
+    "ADD COLUMN IF NOT EXISTS dataset TEXT"
+)
 
 _UPSERT = """
 INSERT INTO analysis_runs (
-    task_id, user_query, analysis_spec, sql_query, r_script, statistical_output,
+    task_id, user_query, dataset, analysis_spec, sql_query, r_script, statistical_output,
     method, business_narrative, current_status, errors
 ) VALUES (
-    :task_id, :user_query, CAST(:analysis_spec AS JSONB), :sql_query, :r_script,
+    :task_id, :user_query, :dataset, CAST(:analysis_spec AS JSONB), :sql_query, :r_script,
     CAST(:statistical_output AS JSONB),
     :method, :business_narrative, :current_status, CAST(:errors AS JSONB)
 )
 ON CONFLICT (task_id) DO UPDATE SET
     user_query         = EXCLUDED.user_query,
+    dataset            = EXCLUDED.dataset,
     analysis_spec      = EXCLUDED.analysis_spec,
     sql_query          = EXCLUDED.sql_query,
     r_script           = EXCLUDED.r_script,
@@ -66,6 +71,7 @@ def save_run(state: CausalGraphState) -> None:
     params = {
         "task_id": state["task_id"],
         "user_query": state.get("user_query"),
+        "dataset": state.get("dataset"),
         "analysis_spec": json.dumps(state.get("analysis_spec")),
         "sql_query": state.get("sql_query"),
         "r_script": state.get("r_script"),

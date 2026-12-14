@@ -13,9 +13,9 @@ import uuid
 
 from celery.result import AsyncResult  # Imports the helper used to look up a Celery task's status and result.
 from fastapi import Depends, FastAPI
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from app.core import config
+from app.core import config, datasets
 from app.core.security import rate_limit, require_api_key
 from app.models.schemas import AnalysisSpec
 from app.worker import celery_app, run_causal_analysis
@@ -46,6 +46,17 @@ if config.ENABLE_SIM_ROUTES:
 
 class AnalyzeRequest(BaseModel):
     query: str = Field(..., description="The natural-language causal question to analyse.")
+    dataset: str = Field(
+        default=datasets.DEFAULT,
+        description=f"Which dataset to analyse. One of: {', '.join(datasets.DATASETS)}.",
+    )
+
+    @field_validator("dataset")
+    @classmethod
+    def _known_dataset(cls, v: str) -> str:
+        if v not in datasets.DATASETS:
+            raise ValueError(f"unknown dataset; use one of: {', '.join(datasets.DATASETS)}")
+        return v
     spec: AnalysisSpec | None = Field(
         default=None,
         description=(
@@ -81,7 +92,9 @@ def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
     spec = req.spec.model_dump() if req.spec else None
     # Pass our own task_id as the Celery task id so the CSV file name, the graph
     # state, and the polling key all line up.
-    run_causal_analysis.apply_async(args=[task_id, req.query, spec], task_id=task_id)
+    run_causal_analysis.apply_async(
+        args=[task_id, req.query, spec], kwargs={"dataset": req.dataset}, task_id=task_id
+    )
     return AnalyzeResponse(task_id=task_id, status="queued")
 
 

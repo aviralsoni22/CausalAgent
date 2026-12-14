@@ -19,7 +19,8 @@ from app.agents.feedback import record_failure
 from app.core import config
 from app.core.llm import get_llm
 from app.core.observability import run_config
-from app.core.schema_def import label, unit
+from app.core import datasets
+from app.core.datasets import Dataset
 from app.core.state import CausalGraphState
 from app.models.schemas import BusinessNarrative
 
@@ -49,7 +50,7 @@ invent percentages, intervals or other figures. Do not restate the effect size, 
 its range or the p-value: the lead sentence already gives them.
 - METHOD: describe it as named in the interpretation line. "Regression \
 adjustment" means statistically accounting for those factors, not matching \
-look-alike customers.
+look-alike cases.
 - Do not repeat the lead sentence. No code, no jargon."""
 
 # --- Summary guard -----------------------------------------------------------
@@ -76,12 +77,15 @@ def _said_plainly(pattern: re.Pattern, text: str) -> str | None:
     return None
 
 
-def _unknown_number(text: str, spec: dict, stats: dict) -> str | None:
-    """The first number in ``text`` that isn't a (rounded) result value, or None."""
+def _unknown_number(text: str, spec: dict, stats: dict, context: str = "") -> str | None:
+    """The first number in ``text`` that isn't a (rounded) result value, or None.
+
+    Numbers in ``context`` (code-written text, e.g. "1978 earnings") also count."""
     known = [abs(v) for k, v in stats.items() if isinstance(v, (int, float)) and not isinstance(v, bool)]
     if stats.get("overlap") is not None:
         known.append(stats["overlap"] * 100)
     known += [*_THRESHOLDS, len(spec.get("confounders") or []), config.MIN_OVERLAP * 100]
+    known += [float(t.replace(",", "")) for t in _NUMBER.findall(context)]
     for token in _NUMBER.findall(text):
         num = float(token.replace(",", ""))
         decimals = len(token.split(".")[1]) if "." in token else 0
@@ -91,13 +95,13 @@ def _unknown_number(text: str, spec: dict, stats: dict) -> str | None:
     return None
 
 
-def guard_problem(text: str, spec: dict, stats: dict) -> str | None:
+def guard_problem(text: str, spec: dict, stats: dict, context: str = "") -> str | None:
     """Why an AI summary can't be used, or None if it passes."""
     if word := _said_plainly(_OVERCLAIM, text):
         return f"over-claims certainty ('{word}')"
     if not stats.get("is_significant") and _said_plainly(_SIGNIFICANT, text):
         return "calls a non-significant result significant"
-    token = _unknown_number(text, spec, stats)
+    token = _unknown_number(text, spec, stats, context)
     if token is not None:
         return f"states a number not in the results ({token})"
     return None
@@ -115,24 +119,24 @@ def fmt_p(p: float) -> str:
     return "p < 0.001" if p < 0.001 else f"p = {p:.3f}"
 
 
-def _effect_sentence(spec: dict, stats: dict) -> str:
+def _effect_sentence(spec: dict, stats: dict, ds: Dataset) -> str:
     """'Estimated effect of X on Y: +14.25 USD (95% range ..., p < 0.001).'"""
     outcome = spec.get("outcome") or ""
-    units = f" {unit(outcome)}" if unit(outcome) else ""
+    units = f" {ds.unit(outcome)}" if ds.unit(outcome) else ""
     span = ""
     if stats.get("ci_low") is not None and stats.get("ci_high") is not None:
         span = f"95% range {stats['ci_low']:+.2f} to {stats['ci_high']:+.2f}, "
     return (
-        f"Estimated effect of {label(spec.get('treatment') or 'the treatment')} on "
-        f"{label(outcome or 'the outcome')}: {stats['ate']:+.2f}{units} "
+        f"Estimated effect of {ds.label(spec.get('treatment') or 'the treatment')} on "
+        f"{ds.label(outcome or 'the outcome')}: {stats['ate']:+.2f}{units} "
         f"({span}{fmt_p(stats['p_value'])})."
     )
 
 
-def fixed_summary(spec: dict, stats: dict) -> str:
+def fixed_summary(spec: dict, stats: dict, ds: Dataset | None = None) -> str:
     """Code-written summary: the lead of every answer, or all of it when the AI's
     text can't (or mustn't) be used."""
-    effect = _effect_sentence(spec, stats)
+    effect = _effect_sentence(spec, stats, ds or datasets.get())
     issues = stats.get("quality_issues")
     if issues:
         return (
@@ -154,19 +158,20 @@ def _join(words: list[str]) -> str:
     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
-def build_interpretation(spec: dict, stats: dict) -> str:
+def build_interpretation(spec: dict, stats: dict, ds: Dataset | None = None) -> str:
     """Plain-language statement of the identification actually used.
 
     Deterministic (not LLM-generated) so it is a trustworthy artefact the user
     can check against their intent: which treatment, which outcome, which
-    confounders, which method, over how many orders.
+    confounders, which method, over how many rows.
     """
+    ds = ds or datasets.get()
     outcome = spec.get("outcome")
-    target = label(outcome) if outcome else "the outcome"
-    if outcome and unit(outcome):
-        target += f" ({unit(outcome)})"
-    treatment = label(spec["treatment"]) if spec.get("treatment") else "the treatment"
-    confounders = [label(c) for c in spec.get("confounders") or []]
+    target = ds.label(outcome) if outcome else "the outcome"
+    if outcome and ds.unit(outcome):
+        target += f" ({ds.unit(outcome)})"
+    treatment = ds.label(spec["treatment"]) if spec.get("treatment") else "the treatment"
+    confounders = [ds.label(c) for c in spec.get("confounders") or []]
     sentence = f"Measured the effect of {treatment} on {target}"
     sentence += (
         f", adjusting for {_join(confounders)}" if confounders
@@ -176,15 +181,16 @@ def build_interpretation(spec: dict, stats: dict) -> str:
         sentence += f", using {_METHOD_LABELS[stats['method']]}"
     sentence += "."
     if stats.get("n_used") is not None:
-        sentence += f" Based on {stats['n_used']:,} orders."
+        sentence += f" Based on {stats['n_used']:,} {ds.row_noun}."
     return sentence
 
 
 def reviewer_node(state: CausalGraphState) -> dict:
     spec = state.get("analysis_spec") or {}
     stats = state.get("statistical_output") or {}
-    interpretation = build_interpretation(spec, stats)
-    lead = fixed_summary(spec, stats)
+    ds = datasets.get(state.get("dataset") or datasets.DEFAULT)
+    interpretation = build_interpretation(spec, stats, ds)
+    lead = fixed_summary(spec, stats, ds)
     if stats.get("quality_issues"):
         return {
             "business_narrative": lead,
@@ -218,7 +224,7 @@ def reviewer_node(state: CausalGraphState) -> dict:
     # The code-written verdict always leads; the AI's text may only follow it.
     narrative = lead
     ai_text = result.business_narrative.strip()
-    problem = guard_problem(ai_text, spec, stats)
+    problem = guard_problem(ai_text, spec, stats, context=interpretation)
     if problem:
         logger.warning("Summary guard dropped the AI text for %s: %s", state["task_id"], problem)
     elif ai_text:
