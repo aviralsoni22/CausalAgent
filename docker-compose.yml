@@ -50,6 +50,13 @@ services:
     volumes:
       # Persist database data across restarts and container recreations
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP on purpose: during first-time setup Postgres answers on its local
+      # socket before it is really up.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U admin -d enterprise_dw"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
 
   redpanda:
     # Kafka-compatible broker for the Phase 3 event-driven layer (local dev).
@@ -128,16 +135,38 @@ services:
     pids_limit: 256
     mem_limit: 1g
 
-  # ---- Application roles: one image (root Dockerfile), three commands ----
+  # ---- Application roles: one image (root Dockerfile), different commands ----
+  migrate:
+    # One-shot: bring the platform's own tables up to date, then exit. worker and
+    # consumer wait for it, so neither ever runs against an old schema.
+    build: .
+    image: causalagent-app:latest
+    container_name: causal_migrate
+    command: ["alembic", "upgrade", "head"]
+    environment: *app-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   api:
     # Synchronous ingress: accept a query, enqueue it, return a task_id.
     build: .
     image: causalagent-app:latest
     container_name: causal_api
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
-    environment: *app-env
+    environment:
+      <<: *app-env
+      # From .env. Only this service checks callers, so only it gets the keys.
+      INGRESS_API_KEYS: "${INGRESS_API_KEYS:-}"
+      RATE_LIMIT_REQUESTS: "${RATE_LIMIT_REQUESTS:-30}"
+      RATE_LIMIT_STATUS_REQUESTS: "${RATE_LIMIT_STATUS_REQUESTS:-900}"
+      RATE_LIMIT_WINDOW_S: "${RATE_LIMIT_WINDOW_S:-60}"
     ports:
-      - "8000:8000"
+      # Loopback only: every question spends AI credits. To open it to other
+      # machines, set INGRESS_API_KEYS first. (Both lines: on Windows, "localhost"
+      # tries IPv6 first and would wait 2 s per request without the second.)
+      - "127.0.0.1:8000:8000"
+      - "[::1]:8000:8000"
     depends_on:
       - postgres
       - redis
@@ -151,9 +180,12 @@ services:
     command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info", "--concurrency=2"]
     environment: *app-env
     depends_on:
-      - postgres
-      - redis
-      - r_sandbox
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+      r_sandbox:
+        condition: service_started
 
   consumer:
     # Event-driven layer: ingest order events and enqueue windowed analyses.
@@ -163,9 +195,12 @@ services:
     command: ["python", "-m", "app.events.consumer"]
     environment: *app-env
     depends_on:
-      - postgres
-      - redis
-      - redpanda
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+      redpanda:
+        condition: service_started
 
 volumes:
   # Named volume for durable Postgres storage

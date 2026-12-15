@@ -20,7 +20,7 @@ _FULL_STATE = {
     "current_status": "completed",
     # Internal fields that must NOT be exposed:
     "sql_query": "SELECT ...",
-    "r_script": "library(MatchIt) ...",
+    "r_script": "lm(...) ...",
     "extracted_columns": ["received_discount", "total_amount", "age"],
     "data_file_path": "data/t1.csv",
     "retries": {"executor": 1},

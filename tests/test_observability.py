@@ -87,11 +87,10 @@ def _completed_state() -> dict:
         "statistical_output": {
             "ate": 14.2,
             "p_value": 0.001,
-            "method": "psm_matchit_lm",
+            "method": "covariate_adjusted_lm",
             "n_used": 2900,
-            "max_smd": 0.04,
+            "overlap": 0.97,
             "is_significant": True,
-            "balanced": True,
         },
         "sql_query": "SELECT 1",
         "r_script": "cat('{}')",
@@ -110,14 +109,13 @@ def test_mlflow_payload_completed_run():
     p = observability.mlflow_payload(_completed_state())
     assert p["params"]["treatment"] == "got_discount"
     assert p["params"]["confounders"] == "age, region"
-    assert p["params"]["method"] == "psm_matchit_lm"
+    assert p["params"]["method"] == "covariate_adjusted_lm"
     assert p["params"]["windowed"] == "False"
     assert p["metrics"]["ate"] == 14.2
-    assert p["metrics"]["max_smd"] == 0.04
+    assert p["metrics"]["overlap"] == 0.97
     assert p["metrics"]["is_significant"] == 1.0
     assert p["metrics"]["retry_count"] == 1.0
     assert p["tags"]["status"] == "completed"
-    assert p["tags"]["balanced"] == "True"
     assert set(p["artifacts"]) == {"query.sql", "model.R", "narrative.txt"}
 
 
@@ -129,17 +127,16 @@ def test_mlflow_payload_drops_none_and_nan():
             "ate": 5.0,
             "p_value": float("nan"),  # NaN must be dropped, not logged
             "method": "unadjusted_lm",
-            "max_smd": None,           # N/A balance must be dropped
+            "overlap": None,           # N/A overlap must be dropped
             "is_significant": False,
         },
         "analysis_spec": {"treatment": "t", "outcome": "y", "confounders": []},
     }
     p = observability.mlflow_payload(state)
     assert "p_value" not in p["metrics"]
-    assert "max_smd" not in p["metrics"]
+    assert "overlap" not in p["metrics"]
     assert p["metrics"]["is_significant"] == 0.0
     assert "confounders" not in p["params"]  # empty list → omitted
-    assert "balanced" not in p["tags"]        # not a bool → omitted
 
 
 def test_mlflow_payload_failed_run_still_logs():

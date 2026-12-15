@@ -187,7 +187,7 @@ The repository was built in clearly separable stages, visible in the git history
 | `99a1278` | **Phase 2 complete** | Operational scripts: `run_task.py` (drive the graph from the CLI), `smoke_anthropic.py` (verify the API key/model), `verify_sandbox.py` (verify the R container). |
 | `adbd569` | **Sandbox decoupling** | Reworked data transport: the executor now sends the CSV *content* inline (base64) instead of relying on a shared volume — so the sandbox can live on a different host. |
 | `df2c1fc` | **Phase 3 — event layer + per-node retries** | The Kafka/Redpanda producer and consumer, tumbling-window analysis triggering, and a rewrite of the retry model from one shared counter to an independent budget per node. |
-| `2ce5ff2` | **Balance gate** | The R estimator now checks whether propensity-score matching actually balanced the covariates and falls back to covariate adjustment if it did not; balance is reported as N/A (not "false") when no matching ran. |
+| `2ce5ff2` | **Balance gate** | The R estimator now checks whether propensity-score matching actually balanced the covariates and falls back to covariate adjustment if it did not; balance is reported as N/A (not "false") when no matching ran. *(Matching was removed on 2026-12-15, see Section 10.)* |
 | `de6eae1` | **Phase 4a — LangSmith tracing** | Env-gated (off by default) LLM tracing across the three LLM-calling agents, each call tagged with `task_id`/node/retry-attempt so the self-correcting retry loop is finally inspectable. Off-path forces tracing off to prevent ambient leakage (ADR-003). |
 | `7b1e343` | **Phase 4b — MLflow tracking** | Env-gated (off by default) per-analysis run logging — params, metrics, and the SQL/R/narrative as artifacts — via the lightweight `mlflow-skinny` client; best-effort in the worker. Cross-run comparison alongside the `analysis_runs` audit table (ADR-004). |
 
@@ -276,15 +276,13 @@ identification strategy and an opaque guess buried inside generated code.
 - Read the CSV from the `DATA_FILE_PATH` env var, treating only empty strings as
   missing (so a region coded `"NA"` for North America is not silently dropped as
   a null — a real, subtle bug-class avoided on purpose).
-- With confounders present, prefer **propensity-score matching** via `MatchIt`,
-  then fit a model on the matched data and report post-match covariate balance.
-- Apply a **balance gate** (Section 10): if the match did not actually balance
-  the covariates, discard the matched estimate and fall back to covariate
-  adjustment on the full data.
+- With confounders present, use **regression adjustment**:
+  `lm(outcome ~ treatment + confounders)` on all rows, with numeric confounders
+  entered as smooth curves (Section 10).
 - Print exactly one strict JSON line: `p_value`, `ate`, `std_error`, `outcome_sd`,
-  `method`, `n_used`, `max_smd`, and `overlap` (propensity common-support, null
-  when not matched). The `std_error`/`outcome_sd` feed the E-value (Section 10);
-  the sensitivity math itself is computed in Python, never in the LLM-written R.
+  `method`, `n_used`, and `overlap` (propensity common-support, null when there
+  are no confounders). The `std_error`/`outcome_sd` feed the E-value (Section 10);
+  the sensitivity math itself is computed in Python, never in R.
 
 ### 6.5 The executor — `app/agents/executor.py`
 
@@ -328,10 +326,8 @@ compromised or runaway script is boxed in.
 - **Data via env var, not templating:** the script reads `DATA_FILE_PATH` from
   the environment, so untrusted strings are never spliced into R source.
 
-The Dockerfile does one more important thing: it **fails the build if `MatchIt`
-does not load.** `install.packages()` only warns on failure, which had let a
-broken image (missing the matching library) ship silently; the explicit
-`requireNamespace(...) || quit(status=1)` turns that into a hard build error.
+The image holds only R and the small Python API. The estimator needs nothing beyond
+R's built-in `stats` package, so no extra R packages and no compiler are installed.
 
 ### 6.7 The evaluator — `app/agents/evaluator.py`
 
@@ -341,14 +337,9 @@ the significance rule (`p_value <= 0.05`).
 **Robust parsing.** It scans stdout from the **last line backwards** for a JSON
 object, so an incidental R warning printed earlier does not break parsing.
 
-**The three-way balance state.** This is a small but careful piece of semantics:
-- A matching method ran and balanced well → `balanced = True`.
-- A matching method ran and balanced poorly → `balanced = False`.
-- No matching ran (e.g. covariate-adjusted `lm`) → `balanced = None` (N/A).
-
-The distinction matters: reporting `False` for a non-matched estimate would
-falsely imply it is "poorly balanced," when balance is simply not a meaningful
-concept for that method. Reporting N/A is the honest answer.
+**The overlap gate.** If too few units have a comparable counterpart in the other
+group, or if overlap could not be measured at all, the result is marked
+**inconclusive** here, in code. A skipped check never looks like a passed one.
 
 It also computes the **E-value** (`app/core/sensitivity.py`) from the R-reported
 `std_error`/`outcome_sd`, and passes through the propensity `overlap` — so
@@ -369,8 +360,8 @@ humility*:
   not proof of causation.
 - If the method was unadjusted, it must warn that no confounders were controlled
   for.
-- If matching was used but balance failed, it must flag the estimate as
-  unreliable.
+- If the two groups barely overlap, code marks the result **inconclusive** and
+  the AI does not narrate it at all.
 
 This is what keeps the "friendly explanation" from quietly laundering a shaky
 number into a confident business claim.
@@ -424,7 +415,7 @@ Rule 2 already keeps them out of every prompt.
 ATE across runs, compare methods, watch drift as clickstream data arrives). The
 field overlap is accepted deliberately, with `analysis_runs` authoritative if the
 two ever diverge. `log_causal_run()` logs params (treatment/outcome/confounders/
-method), metrics (ate, p_value, max_smd, is_significant, retry_count), and the
+method), metrics (ate, p_value, overlap, is_significant, retry_count), and the
 SQL/R/narrative as artifacts; failed runs are logged too (status tag), so failures
 are visible. It is best-effort in the worker — a tracking failure never loses the
 result, the same contract as the audit write. The client is the lightweight
@@ -645,38 +636,53 @@ egress; the `starlette` downgrade `mlflow-skinny` forced).
 A causal platform that returns confident but wrong numbers is worse than no
 platform. Several pieces exist purely to prevent that.
 
-### Propensity-score matching with a balance gate (`2ce5ff2`)
+### Regression adjustment, and why matching was removed (2026-12-15)
 
-For a binary treatment with confounders, the R agent prefers **propensity-score
-matching** (`MatchIt`): it pairs treated and untreated units with similar
-covariate profiles to approximate a randomized comparison. But matching only
-produces a trustworthy estimate **if it actually balanced the covariates.** A
-match that leaves the groups dissimilar gives a falsely precise number.
+The estimator fits `lm(outcome ~ treatment + confounders)` on all rows. With no
+confounders it is a plain difference in means, which code marks inconclusive.
 
-So the script computes the **largest standardised mean difference (SMD)** across
-covariates after matching, and applies a **gate**: if `max_smd >= 0.1` (a common
-"poor balance" threshold), it **discards the matched estimate** and falls back to
-a covariate-adjusted `lm()` on the full data, which does not depend on achieving
-match balance. It also falls back on any matching error, and uses an unadjusted
-model only when there are genuinely no confounders.
+**Numeric confounders enter as smooth curves** (a natural spline with three bend
+points, from R's own `splines` package). They used to enter as straight lines. A
+strict evaluation showed what that costs when a confounder's real effect is curved
+and it strongly drives who is treated: "significant" effects that do not exist, and
+more so with more data (12% at 3,000 rows, 24% at 10,000, 68% at 30,000; it should be
+5%). With curves it is about 5% at every size, and nothing measurable is lost when the
+effect really is straight. The CI gate had missed it because it judged only the
+average; it now also judges each kind of data separately, and the old estimator fails it.
+On LaLonde this changed the answer: +1,548 "significant" became +1,282, not significant.
 
-The result: **method selection is data-driven, and an unreliable matched estimate
-is never silently reported as the answer.** The chosen `method` and the balance
-figure travel all the way to the narrative.
+Still assumed: the treatment's effect is one number for everyone, and confounders act
+independently of each other (no age-by-region interaction).
+
+Earlier versions tried **propensity-score matching** (`MatchIt`) first and kept it
+only if it balanced the groups (largest standardised mean difference under 0.1).
+It was removed because the evidence said it did nothing useful here:
+
+- It was used in **0 of 480** benchmark runs and on neither dataset. The balance bar
+  was never reached, so every reported number already came from the regression.
+- Old and new estimator side by side on benchmark-style data, the shop and the
+  job-training study: **82 of 82 results identical**.
+- It only ran on simulated data with almost no confounding (6 of 30 runs), where
+  its error was about the same as the regression's.
+- It switched estimand silently: matching answers "what was the effect on those
+  treated", the regression "what is the effect across everyone".
+
+Removing it also halved the sandbox image (1.12 GB to 527 MB) and took the compiler
+out of it. If a future dataset needs matching, it should be a named method chosen by
+the manifest, not a silent first attempt.
 
 ### Honesty propagated to the narrative
 
-As covered in 6.7 and 6.8, the balance state is preserved as a three-way value
-(good / poor / N/A), and the reviewer is required to caveat observational
-estimates, flag non-significance plainly, and warn when balance failed. The chain
-from "the match was poor" to "treat this number with caution" is unbroken.
+As covered in 6.7 and 6.8, code decides whether a result can be trusted, and the
+reviewer is required to caveat observational estimates and flag non-significance
+plainly. The chain from "the groups barely overlap" to "inconclusive" is unbroken.
 
 ### A test that would catch a plausible-but-wrong number
 
 The seed data plants a **true** discount effect of ~14 USD on order total. The
 deterministic end-to-end test (`tests/test_pipeline_deterministic.py`) runs the
 real executor + sandbox + R and asserts the recovered ATE lands near 14 and is
-strongly significant — for both the covariate-adjusted and the MatchIt paths. A
+strongly significant. A
 silently broken pipeline that returns a wrong-but-plausible number is exactly the
 failure this gate is designed to catch.
 
@@ -691,9 +697,9 @@ confounder would have to be — associated with **both** treatment and outcome �
 fully explain the result away. The narrative states it in plain words ("an
 unmeasured confounder would need a risk ratio of about 3.7 … to overturn this");
 the conservative CI-bound E-value is used, so a confidence interval that touches
-the null collapses to 1.0 and the result is flagged as not robust. On the matched
-path a propensity **overlap** (positivity) fraction is reported too. This is
-computed deterministically in Python, never in the LLM-written R.
+the null collapses to 1.0 and the result is flagged as not robust. Every adjusted
+estimate also reports a propensity **overlap** (positivity) fraction. The E-value
+is computed deterministically in Python, never in R.
 
 ### Confounded simulation + a placebo make the agent *checkable*
 
@@ -875,7 +881,7 @@ This platform is a well-architected MVP, not a finished product. Stated plainly:
   dependency cost that landed for a secondary feature.
 - **Deployment is decided but not built (Phase 5).** The K8s target was dropped
   for a container PaaS (Section 13). On a *free* tier the platform loses real
-  capabilities: only small datasets (R/MatchIt RAM limits), cold starts, and —
+  capabilities: only small datasets (R RAM limits), cold starts, and —
   most consequentially — the always-on Kafka consumer is hard to keep running,
   so the Phase 3 event-driven auto-trigger effectively goes dormant unless a
   persistent worker is funded. Collapsing Celery into FastAPI `BackgroundTasks`
@@ -900,12 +906,12 @@ honest edge of a system that prioritised getting the *architecture* and the
   receiving a discount.
 - **Confounder.** A variable that influences both the treatment and the outcome;
   failing to adjust for it biases the estimated effect.
-- **Propensity-score matching.** Pairing treated and untreated units with similar
-  covariate profiles to approximate a randomized experiment from observational
-  data.
-- **SMD (Standardised Mean Difference).** A scale-free measure of how different
-  two groups are on a covariate; under ~0.1 after matching is the common
-  "well-balanced" rule of thumb.
+- **Regression adjustment.** Fitting the outcome on the treatment *and* the
+  confounders together, so the treatment's effect is measured with the
+  confounders held fixed.
+- **Overlap (positivity).** The share of units whose chance of being treated lies
+  in the range both groups share. Low overlap means there is nobody comparable to
+  compare with, so the result is marked inconclusive.
 - **Idempotent.** An operation that can be applied multiple times without changing
   the result beyond the first — here, re-inserting a redelivered event is a no-op.
 - **At-least-once delivery.** A messaging guarantee that no event is lost, at the

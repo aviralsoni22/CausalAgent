@@ -15,7 +15,7 @@ Delivery semantics (at-least-once):
   rather than silently dropping it.
 - Inserts are idempotent (``ON CONFLICT DO NOTHING``), so a redelivered event
   produces no duplicate row.
-- The ingest counter lives in Postgres (``ingest_state``) and is incremented
+- The ingest counter lives in Postgres (``ingest_state``, see migrations/) and is incremented
   only when a row was *actually* inserted (detected via ``RETURNING``), so a
   redelivered duplicate never double-counts. The counter therefore survives
   restarts — the in-memory reset bug of the previous version is gone.
@@ -60,23 +60,6 @@ _TRIGGER_SPEC = {
     "confounders": ["age"],
 }
 
-_INGEST_DDL = """
-CREATE TABLE IF NOT EXISTS ingest_state (
-    id             BOOLEAN PRIMARY KEY DEFAULT TRUE,
-    ingested       BIGINT NOT NULL DEFAULT 0,
-    triggers_fired BIGINT NOT NULL DEFAULT 0,
-    window_lo      BIGINT NOT NULL DEFAULT 0,
-    CONSTRAINT ingest_state_singleton CHECK (id)
-)
-"""
-# Idempotent migration for an ingest_state created before window_lo existed.
-_INGEST_MIGRATE = (
-    "ALTER TABLE ingest_state ADD COLUMN IF NOT EXISTS window_lo BIGINT NOT NULL DEFAULT 0"
-)
-_INGEST_INIT = (
-    "INSERT INTO ingest_state (id) VALUES (TRUE) ON CONFLICT (id) DO NOTHING"
-)
-
 _INSERT_CUSTOMER = text(
     """
     INSERT INTO customers (customer_id, signup_date, region, age, loyalty_tier)
@@ -106,12 +89,6 @@ def trigger_due(ingested: int, triggers_fired: int, threshold: int) -> bool:
     if threshold <= 0:
         return False
     return ingested // threshold > triggers_fired
-
-
-def ensure_ingest_state(conn) -> None:
-    conn.execute(text(_INGEST_DDL))
-    conn.execute(text(_INGEST_MIGRATE))
-    conn.execute(text(_INGEST_INIT))
 
 
 def ingest_event(conn, event: OrderEvent, threshold: int) -> dict | None:
@@ -224,9 +201,6 @@ def run() -> None:
         **config.kafka_client_kwargs(),
     )
     engine = get_engine()
-    with engine.begin() as conn:
-        ensure_ingest_state(conn)
-
     logger.info(
         "Consumer started on topic '%s'; trigger threshold=%d",
         config.KAFKA_TOPIC,

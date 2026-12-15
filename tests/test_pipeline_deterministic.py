@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import uuid
 
+import numpy as np
 import pytest
 import requests
 from sqlalchemy import text
@@ -25,6 +26,7 @@ from app.core.cleanup import purge_extracted_data
 from app.core.db import get_engine
 from app.core.graph import initial_state
 from app.sim import effects
+from scripts.benchmark import estimate, simulate
 
 # (treatment, tolerance). Confounder = the one the sim really uses.
 _CASES = [("received_discount", 4.0), ("ui_variant_b", 4.0), ("saw_banner", 2.5)]
@@ -75,10 +77,26 @@ def test_recovers_planted_effect(services_up, treatment, tol):
     assert state["sandbox_stdout"] is None
 
 
+def test_curved_confounder_does_not_fake_an_effect(services_up, tmp_path):
+    """No true effect, but spending rises and falls with age. With a straight line for
+    age this came out "significant" every time at this size."""
+    stats = estimate(simulate(30_000, 0.0, 1.5, "wavy", np.random.default_rng(1)), tmp_path)
+    assert stats["ci_low"] < 0 < stats["ci_high"], stats
+
+
+def test_mostly_zero_confounder_does_not_crash(services_up, tmp_path):
+    rng = np.random.default_rng(2)
+    df = simulate(1000, 10.0, 0.5, "straight", rng)
+    df["past_purchases"] = np.where(rng.random(len(df)) < 0.95, 0, rng.normal(50, 9, len(df))).round(2)
+    stats = estimate(df, tmp_path)
+    assert stats is not None and stats["ci_low"] < 10 < stats["ci_high"], stats
+
+
 def test_code_built_query_has_only_the_spec_columns(services_up):
     state = run_pipeline({"treatment": "received_discount", "outcome": "total_amount",
-                          "confounders": ["age", "region"]})
-    assert state["extracted_columns"] == ["received_discount", "total_amount", "age", "region"]
+                          "confounders": ["age", "region", "loyalty_tier"]})
+    assert state["extracted_columns"] == [
+        "received_discount", "total_amount", "age", "region", "loyalty_tier"]
     assert "customer_id" not in state["sql_query"].split("FROM")[0]
 
 
@@ -88,22 +106,23 @@ def test_protected_treatment_is_declined_before_any_query(services_up):
     assert state["sql_query"] is None
 
 
-def test_code_adds_the_required_confounder(services_up):
+def test_code_adds_the_required_confounders(services_up):
     """Phase 1 cross-check: with no confounders the discount effect came out +18.3
     (true +14). The manifest now makes code add the treatment's required
-    confounder (age), whatever the caller or AI chose."""
+    confounders, whatever the caller or AI chose."""
     state = run_pipeline({"treatment": "received_discount", "outcome": "total_amount", "confounders": []})
     assert state["current_status"] == "evaluated", state["errors"]
-    assert state["analysis_spec"]["confounders"] == ["age"]
+    assert state["analysis_spec"]["confounders"] == ["age", "region", "loyalty_tier"]
     assert abs(state["statistical_output"]["ate"] - 14.0) < 1.5
 
 
 def test_second_dataset_lalonde_end_to_end(services_up):
     """Phase 3 proof: a very different dataset runs with a manifest only, no code.
 
-    Code adds all 7 required pre-training confounders. The regression answer is
-    the textbook +1,548 USD (the naive gap is -635), and its 95% range holds the
-    randomised experiment's answer, about +1,794 USD.
+    Code adds all 7 required pre-training confounders. The answer is +1,282 USD and
+    not significant; its 95% range holds the randomised experiment's answer, about
+    +1,794 USD. (The textbook +1,548, barely significant, assumes straight lines; the
+    naive gap is -635.)
     """
     state = run_pipeline({"treatment": "treat", "outcome": "re78", "confounders": []},
                          dataset="lalonde")
@@ -111,7 +130,8 @@ def test_second_dataset_lalonde_end_to_end(services_up):
     assert set(state["analysis_spec"]["confounders"]) == {
         "age", "educ", "race", "married", "nodegree", "re74", "re75"}
     stats = state["statistical_output"]
-    assert abs(stats["ate"] - 1548.24) < 1.0, stats
+    assert abs(stats["ate"] - 1281.51) < 1.0, stats
+    assert stats["is_significant"] is False, stats
     assert stats["ci_low"] < 1794 < stats["ci_high"], stats
     assert state["sql_query"].endswith("FROM lalonde l")
 

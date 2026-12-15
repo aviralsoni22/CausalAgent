@@ -188,9 +188,9 @@ flowchart LR
 - **Sensitivity is reported, not assumed away.** An observational estimate only
   identifies a causal effect under *no unobserved confounding* — untestable. Every
   estimate therefore carries an **E-value** (`sensitivity.py`, computed in Python,
-  not the LLM R) quantifying how strong an unmeasured confounder would have to be
-  to overturn it, plus a propensity **overlap** (positivity) fraction on the
-  matched path. The narrative states both in plain language.
+  not in R) quantifying how strong an unmeasured confounder would have to be
+  to overturn it; every adjusted estimate also has a propensity **overlap**
+  (positivity) fraction. The narrative states both in plain language.
 - **Abstain over fabricate (honesty guard).** On the free-text path, a question
   that isn't a well-posed causal question over the schema is **declined cleanly**
   (`sql_agent` sets `answerable=false`; the graph routes `declined → END`) rather
@@ -234,7 +234,7 @@ The engine has one analysis pipeline behind several surfaces:
 | Layer | Path | Responsibility |
 |---|---|---|
 | Ingress | `app/main.py` | Accept query, mint `task_id`, enqueue task; guarded by API-key auth + rate limit |
-| Ingress security | `app/core/security.py` | `X-API-Key` auth (`INGRESS_API_KEYS`, open-by-default) + per-caller fixed-window rate limit on `/analyze` + `/status` |
+| Ingress security | `app/core/security.py` | `X-API-Key` auth (`INGRESS_API_KEYS`, open-by-default) + per-caller fixed-window rate limit on `/analyze` + `/status`, counted in Redis |
 | Discord adapter | `app/bots/` | Slash-command front door; thin client over the HTTP ingress (no worker import) |
 | Demo simulation | `app/sim/` | Confounded multi-treatment generator + env-gated `/sim` emit/truth/storefront routes |
 | Sensitivity | `app/core/sensitivity.py` | E-value (unobserved-confounding sensitivity), computed deterministically |

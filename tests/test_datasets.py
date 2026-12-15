@@ -79,12 +79,12 @@ def test_api_accepts_known_and_rejects_unknown_datasets(monkeypatch):
     from fastapi.testclient import TestClient
 
     from app import main
-    from app.core import config, security
+    from app.core import config
 
     sent = []
     monkeypatch.setattr(main.run_causal_analysis, "apply_async", lambda *a, **k: sent.append(k))
     monkeypatch.setattr(config, "INGRESS_API_KEYS", set())
-    security.reset_rate_limiter()
+    monkeypatch.setattr(config, "RATE_LIMIT_REQUESTS", 0)
     client = TestClient(main.app)
 
     ok = client.post("/analyze", json={"query": "did training raise earnings?", "dataset": "lalonde"})

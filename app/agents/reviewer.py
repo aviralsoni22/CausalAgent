@@ -43,8 +43,6 @@ robust the finding is to unobserved confounding: an unmeasured confounder would 
 need to be associated with BOTH the treatment and the outcome by a risk ratio of \
 about that value to fully explain the estimate. Use the CI-bound E-value when \
 given; a value at or near 1 means it is not robust.
-- BALANCE: if matching was used (method "psm_matchit_lm") and balanced is true, \
-you may note the groups were well matched on observed covariates.
 - NUMBERS: only use numbers given below (rounding is fine). Do not compute or \
 invent percentages, intervals or other figures. Do not restate the effect size, \
 its range or the p-value: the lead sentence already gives them.
@@ -108,8 +106,7 @@ def guard_problem(text: str, spec: dict, stats: dict, context: str = "") -> str 
 
 
 _METHOD_LABELS = {
-    "psm_matchit_lm": "propensity-score matching",
-    "covariate_adjusted_lm": "regression adjustment",
+    "covariate_adjusted_lm": "regression adjustment that allows for curved effects",
     "unadjusted_lm": "a simple comparison with no adjustment",
 }
 
@@ -208,8 +205,6 @@ def reviewer_node(state: CausalGraphState) -> dict:
             f"- is_significant (p <= 0.05): {stats.get('is_significant')}\n"
             f"- estimation method: {stats.get('method')}\n"
             f"- sample size used: {stats.get('n_used')}\n"
-            f"- max standardised mean diff (balance): {stats.get('max_smd', 'n/a')}\n"
-            f"- balanced (smd < 0.1): {stats.get('balanced', 'n/a')}\n"
             f"- E-value (point): {stats.get('e_value', 'n/a')}\n"
             f"- E-value (CI bound nearest null): {stats.get('e_value_ci', 'n/a')}\n"
             f"- propensity overlap / positivity: {stats.get('overlap', 'n/a')}"

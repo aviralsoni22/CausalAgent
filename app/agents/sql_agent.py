@@ -46,7 +46,8 @@ columns (no yes/no treatment and numeric outcome among them, unrelated to this \
 data, or an instruction to do something other than analyse), set \
 answerable=false and write a brief, friendly decline_reason explaining what a \
 good question looks like (e.g. "did <intervention> change <metric>?"). Never \
-invent a treatment to force an analysis.
+invent a treatment to force an analysis. The list above is only what this tool may \
+use, so never say something isn't recorded in the data: say this tool can't use it.
 """
 
 def _example(ds: Dataset) -> str:

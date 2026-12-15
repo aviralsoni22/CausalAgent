@@ -1,31 +1,20 @@
-# R-execution sandbox: isolated container that runs untrusted, LLM-generated
-# R scripts. Kept deliberately separate from the orchestrator so a compromised
+# R-execution sandbox: isolated container that runs the fixed R estimator.
+# Treated as untrusted and kept separate from the orchestrator, so a compromised
 # script cannot reach the LLM, the database credentials, or the broker.
 FROM python:3.12-slim
 
 # --- System + R toolchain -------------------------------------------------
-# r-base gives us Rscript; build-essential + gfortran let R compile source
-# packages; libblas/liblapack are required to LINK compiled stats packages like
-# MatchIt (without them the build links against -lblas/-llapack and fails).
+# r-base gives us Rscript; the estimator uses only R's built-in stats package, so
+# no extra R packages and no compiler ship in this image.
 # iptables installs the egress lockdown at startup; util-linux provides setpriv,
 # used to drop privileges before launching the API (see entrypoint.sh).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         r-base \
-        build-essential \
-        gfortran \
-        libblas-dev \
-        liblapack-dev \
         iptables \
         util-linux \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
-
-# --- R packages -----------------------------------------------------------
-# MatchIt powers propensity-score matching in the R-stats agent. Verify it
-# actually loads and FAIL the build if not — install.packages() only warns on
-# failure, which previously let a broken image (missing MatchIt) ship silently.
-RUN Rscript -e "install.packages('MatchIt', repos='https://cloud.r-project.org'); if (!requireNamespace('MatchIt', quietly=TRUE)) quit(status=1)"
 
 # --- Python API layer -----------------------------------------------------
 WORKDIR /sandbox

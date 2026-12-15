@@ -4,7 +4,7 @@ Celery's result backend is ephemeral, so on its own the platform keeps no
 durable record of what it computed. For an enterprise analytics tool the audit
 trail matters: which question produced which SQL, which R script, and which
 number. This module writes one row per run to ``analysis_runs`` so every result
-is reproducible and traceable.
+is reproducible and traceable. The table itself is created by ``migrations/``.
 
 Persistence is best-effort: a failure here must never lose the actual result,
 so the caller wraps it and swallows errors.
@@ -17,29 +17,6 @@ from sqlalchemy import text
 
 from app.core.db import get_engine
 from app.core.state import CausalGraphState
-
-_DDL = """
-CREATE TABLE IF NOT EXISTS analysis_runs (
-    task_id            TEXT PRIMARY KEY,
-    user_query         TEXT,
-    dataset            TEXT,
-    analysis_spec      JSONB,
-    sql_query          TEXT,
-    r_script           TEXT,
-    statistical_output JSONB,
-    method             TEXT,
-    business_narrative TEXT,
-    current_status     TEXT,
-    errors             JSONB,
-    created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
-)
-"""
-
-# Idempotent so a table created before these columns existed gets them.
-_MIGRATE = (
-    "ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS analysis_spec JSONB, "
-    "ADD COLUMN IF NOT EXISTS dataset TEXT"
-)
 
 _UPSERT = """
 INSERT INTO analysis_runs (
@@ -83,6 +60,4 @@ def save_run(state: CausalGraphState) -> None:
     }
     engine = get_engine()
     with engine.begin() as conn:
-        conn.execute(text(_DDL))
-        conn.execute(text(_MIGRATE))
         conn.execute(text(_UPSERT), params)

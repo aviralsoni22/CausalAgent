@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from scripts.benchmark import gate, metrics
+from scripts.benchmark import gate, group_gate, metrics
 
 
 def test_metrics_on_known_runs():
@@ -35,3 +35,15 @@ def test_refusal_scores():
     m = refusal_scores(["completed", "declined", "completed"], ["declined", "declined", "failed"])
     assert m["refusal_precision"] == 2 / 3 and m["refusal_recall"] == 2 / 3
     assert m["over_refusal"] == 1 / 3
+
+
+def test_one_bad_group_cannot_hide_behind_the_average():
+    """What the first gate missed: 20% false alarms in one group, 5% on average."""
+    good = pd.DataFrame({"shape": "straight", "strength": 0.5, "effect": 0.0, "ate": 0.1,
+                         "se": 1.0, "p": 0.9, "naive": 5.0}, index=range(95))
+    bad = good.head(5).assign(shape="curved", ate=3.0, p=0.001)
+    runs = pd.concat([good, bad])
+    assert metrics(runs)["type1"] <= 0.10 and metrics(runs)["coverage"] >= 0.90
+    missed = group_gate(runs)
+    assert len(missed) == 2 and all(m.startswith("curved, confounding 0.5") for m in missed)
+    assert group_gate(good) == []

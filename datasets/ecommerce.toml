@@ -12,6 +12,9 @@
 #   required_confounders  treatments only: code always adjusts for these, whatever
 #                         the AI or caller chose. Written by someone who knows how
 #                         the treatment was assigned (here: the simulator's design).
+#                         All customer traits, for every treatment, so the same
+#                         question always gives the same number. The other campaigns
+#                         are not confounders: one campaign could cause another.
 #
 # Not listed = invisible to the AI: ids, dates, discount_pct (a by-product of the
 # discount, so it would perfectly predict it), marketing_exposures (not one row
@@ -26,24 +29,24 @@ window_column = "o.order_id"
 
 [columns.received_discount]
 table = "o"
-roles = ["treatment", "confounder"]
+roles = ["treatment"]
 about = "1 if a discount was applied to the order, else 0"
 label = "receiving a discount"
-required_confounders = ["age"]
+required_confounders = ["age", "region", "loyalty_tier"]
 
 [columns.ui_variant_b]
 table = "o"
-roles = ["treatment", "confounder"]
+roles = ["treatment"]
 about = "1 if the order used checkout UI variant B, else 0"
 label = "checkout variant B"
-required_confounders = ["region"]
+required_confounders = ["age", "region", "loyalty_tier"]
 
 [columns.saw_banner]
 table = "o"
-roles = ["treatment", "confounder"]
+roles = ["treatment"]
 about = "1 if a free-shipping banner was shown, else 0"
 label = "seeing the free-shipping banner"
-required_confounders = ["loyalty_tier"]
+required_confounders = ["age", "region", "loyalty_tier"]
 
 [columns.total_amount]
 table = "o"

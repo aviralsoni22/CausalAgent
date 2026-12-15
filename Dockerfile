@@ -25,6 +25,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
 
 COPY app ./app
 COPY datasets ./datasets
+COPY migrations ./migrations
 COPY scripts ./scripts
 
 EXPOSE 8000

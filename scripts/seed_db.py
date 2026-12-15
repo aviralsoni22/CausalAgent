@@ -1,7 +1,7 @@
 """Seed the local Postgres data mart with synthetic e-commerce data.
 
-Creates the schema defined in ``app.core.schema_def`` and populates it with
-data that contains a *real*, recoverable treatment effect: orders that received
+Brings the platform's own tables up to date (``migrations/``), then creates the
+schema defined in ``app.core.schema_def`` and populates it with data that contains a *real*, recoverable treatment effect: orders that received
 a discount have a genuinely higher expected total_amount. This gives the
 SQL -> R -> evaluate pipeline something statistically meaningful to find.
 
@@ -13,8 +13,11 @@ from __future__ import annotations
 
 import random
 from datetime import date, timedelta
+from pathlib import Path
 
 import pandas as pd
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import text
 
 from app.core import config, datasets
@@ -113,6 +116,8 @@ def grant_readonly_role(engine) -> None:
 
 
 def main() -> None:
+    command.upgrade(Config(toml_file=Path(__file__).parents[1] / "pyproject.toml"), "head")
+
     engine = get_engine()
     customers, orders, exposures = _build_frames()
 

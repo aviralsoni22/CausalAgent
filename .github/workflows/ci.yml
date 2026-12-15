@@ -33,6 +33,11 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      # The ingress rate limit counts in Redis.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
 
     env:
       # Point the app at the service container (same defaults as config.py).
@@ -55,8 +60,9 @@ jobs:
       - name: Install dependencies
         run: uv sync
 
-      - name: Create schema + least-privilege role
-        # Creates the tables the ingest tests write to and the causal_ro role.
+      - name: Migrate, seed + least-privilege role
+        # Runs migrations/ on an empty database, then loads the data and creates
+        # the causal_ro role.
         run: uv run python -m scripts.seed_db
 
       - name: Start the R sandbox

@@ -21,10 +21,8 @@ from app.core.sensitivity import e_value
 from app.core.state import CausalGraphState
 
 _SIGNIFICANCE_THRESHOLD = 0.05
-# Largest acceptable standardised mean difference after matching.
-_BALANCE_THRESHOLD = 0.1
-_METHODS = {"psm_matchit_lm", "covariate_adjusted_lm", "unadjusted_lm"}
-_KEYS = {"p_value", "ate", "std_error", "outcome_sd", "method", "n_used", "max_smd", "overlap"}
+_METHODS = {"covariate_adjusted_lm", "unadjusted_lm"}
+_KEYS = {"p_value", "ate", "std_error", "outcome_sd", "method", "n_used", "overlap"}
 
 
 def _num(x, lo: float = -math.inf, hi: float = math.inf, optional: bool = False) -> float | None:
@@ -57,7 +55,6 @@ def parse_output(stdout: str, n_rows: int) -> dict:
         "outcome_sd": _num(raw["outcome_sd"], 0.0),
         "method": raw["method"],
         "n_used": n_used,
-        "max_smd": _num(raw["max_smd"], 0.0, optional=True),
         "overlap": _num(raw["overlap"], 0.0, 1.0, optional=True),
     }
 
@@ -65,8 +62,8 @@ def parse_output(stdout: str, n_rows: int) -> dict:
 def quality_issues(stats: dict) -> list[str]:
     """Code-decided reasons the estimate shouldn't be trusted (empty = OK)."""
     issues = []
-    # ponytail: "any adjustment at all" is the most code can check today; whether
-    # the RIGHT confounders were chosen needs per-treatment rules (FIX_PLAN Phase 3).
+    # The manifest's required_confounders make code add the right ones; this catches a
+    # treatment whose manifest lists none.
     if stats["method"] == "unadjusted_lm":
         issues.append(
             "no confounders were adjusted for, so the estimate is likely confounded"
@@ -103,11 +100,6 @@ def evaluator_node(state: CausalGraphState) -> dict:
         "ci_high": parsed["ate"] + 1.96 * parsed["std_error"],
         "method": parsed["method"],
         "n_used": parsed["n_used"],
-        "max_smd": parsed["max_smd"],
-        # Balance is only meaningful when matching ran; None means N/A, not False.
-        "balanced": (
-            parsed["max_smd"] < _BALANCE_THRESHOLD if parsed["max_smd"] is not None else None
-        ),
         "overlap": parsed["overlap"],
     }
     # Sensitivity to unobserved confounding, computed here in Python.

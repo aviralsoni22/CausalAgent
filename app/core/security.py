@@ -4,7 +4,7 @@ The FastAPI front door (app/main.py) is the one untrusted-network surface of the
 platform. Everything behind it is already hardened — the read-only ``causal_ro``
 DB role, the locked-down R sandbox, redaction, the injection-resistant prompts —
 but none of that matters if anyone who can reach the port can spend the LLM + R
-budget at will. Two cheap, dependency-free guards close that gap:
+budget at will. Two cheap guards close that gap:
 
 - An API-key check (``X-API-Key``). Accepted keys come from env
   (``INGRESS_API_KEYS``); when none are configured the ingress runs OPEN and logs
@@ -12,17 +12,20 @@ budget at will. Two cheap, dependency-free guards close that gap:
   exposed deployment is one env var away from locked down.
 - A fixed-window rate limiter keyed by caller (API key, else client IP). Each
   ``/analyze`` spends real money downstream, so this bounds how fast one caller
-  can enqueue analyses. It is in-process and per-worker — sufficient for this
-  single-node demo; a multi-replica deployment would back it with Redis (noted,
-  not built).
+  can enqueue analyses. The counts live in Redis, so every API process and replica
+  shares one budget per caller. If Redis is down the request is refused (503):
+  Redis is also the task queue, so nothing could have run anyway.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
-import time
-from threading import Lock
+from functools import lru_cache
 
-from fastapi import Header, HTTPException, Request, status
+import redis
+from fastapi import Depends, Header, HTTPException, Request, status
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 
 from app.core import config
 
@@ -45,73 +48,66 @@ def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
         )
 
 
-class FixedWindowRateLimiter:
-    """Per-caller fixed-window request counter.
-
-    Counts a caller's requests within the current ``window_s`` bucket and rejects
-    once the count exceeds ``max_requests``. Fixed-window (not sliding) is
-    deliberate: one small tuple per caller and trivially correct, and the brief
-    burst allowed across a window boundary does not matter at demo scale. Limits
-    are read live on each call so config monkeypatching (tests) takes effect
-    without rebuilding the limiter.
-    """
-
-    # Bound the caller table so a flood of distinct IPs can't grow it without end;
-    # stale-window entries are dropped first since they no longer count.
-    _MAX_TRACKED = 4096
-
-    def __init__(self) -> None:
-        self._lock = Lock()
-        self._hits: dict[str, tuple[int, int]] = {}  # caller -> (window_start, count)
-
-    def reset(self) -> None:
-        with self._lock:
-            self._hits.clear()
-
-    def check(self, caller: str, max_requests: int, window_s: int) -> None:
-        if max_requests <= 0:
-            return
-        now = int(time.time())
-        window_start = now - (now % window_s)
-        with self._lock:
-            start, count = self._hits.get(caller, (window_start, 0))
-            if start != window_start:
-                start, count = window_start, 0
-            count += 1
-            self._hits[caller] = (start, count)
-            if len(self._hits) > self._MAX_TRACKED:
-                self._prune(window_start)
-            over = count > max_requests
-        if over:
-            retry_after = window_s - (now % window_s)
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded; slow down.",
-                headers={"Retry-After": str(retry_after)},
-            )
-
-    def _prune(self, window_start: int) -> None:
-        """Drop callers whose last hit was in an earlier window. Caller holds the lock."""
-        stale = [c for c, (start, _) in self._hits.items() if start != window_start]
-        for c in stale:
-            del self._hits[c]
+@lru_cache(maxsize=1)
+def _redis() -> redis.Redis:
+    # No retries and short timeouts, so a Redis outage is answered quickly. The pool
+    # already replaces connections that went stale (e.g. after a Redis restart).
+    return redis.Redis.from_url(
+        config.CELERY_BROKER_URL,
+        socket_connect_timeout=1,
+        socket_timeout=1,
+        retry=Retry(NoBackoff(), 0),
+    )
 
 
-_limiter = FixedWindowRateLimiter()
+def _key(caller: str) -> str:
+    # Hashed: the caller can be an API key, which must not be readable in Redis.
+    return "ratelimit:" + hashlib.sha256(caller.encode()).hexdigest()
 
 
-def reset_rate_limiter() -> None:
-    """Clear all rate-limit state. For tests."""
-    _limiter.reset()
+def _check(caller: str, max_requests: int, window_s: int) -> None:
+    """Count one request; 429 past the budget, 503 if it cannot be counted."""
+    if max_requests <= 0:
+        return
+    key = _key(caller)
+    try:
+        # One transaction. The expiry is set only when there is none, so the window
+        # starts at the caller's first request and a counter can never live forever.
+        with _redis().pipeline() as pipe:
+            pipe.incr(key)
+            pipe.expire(key, window_s, nx=True)
+            pipe.ttl(key)
+            count, _, ttl = pipe.execute()
+    except redis.RedisError as exc:
+        logger.error("Rate limiter cannot reach Redis: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable; try again shortly.",
+        ) from None
+    if count > max_requests:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Rate limit exceeded; slow down.",
+            headers={"Retry-After": str(max(ttl, 1))},
+        )
 
 
-def rate_limit(request: Request, x_api_key: str | None = Header(default=None)) -> None:
-    """Apply the shared rate limit, keyed by a configured API key, else client IP.
+def _caller(request: Request, x_api_key: str | None = Header(default=None)) -> str:
+    """Who to count against: a configured API key, else the client IP.
 
     An unrecognised key falls back to the IP. Keying on whatever header the caller
-    sends would give every made-up key a fresh budget (open mode, keyless /sim) and
-    grow the caller table without bound.
+    sends would give every made-up key a fresh budget (open mode, keyless /sim).
     """
-    ip = request.client.host if request.client else "unknown"
-    caller = x_api_key if x_api_key in config.INGRESS_API_KEYS else ip
-    _limiter.check(caller, config.RATE_LIMIT_REQUESTS, config.RATE_LIMIT_WINDOW_S)
+    if x_api_key in config.INGRESS_API_KEYS:
+        return x_api_key
+    return request.client.host if request.client else "unknown"
+
+
+def rate_limit(caller: str = Depends(_caller)) -> None:
+    """The budget for requests that cost something."""
+    _check(caller, config.RATE_LIMIT_REQUESTS, config.RATE_LIMIT_WINDOW_S)
+
+
+def status_rate_limit(caller: str = Depends(_caller)) -> None:
+    """A separate, higher budget, so waiting for an answer never uses up questions."""
+    _check("status:" + caller, config.RATE_LIMIT_STATUS_REQUESTS, config.RATE_LIMIT_WINDOW_S)

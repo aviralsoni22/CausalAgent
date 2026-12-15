@@ -122,7 +122,7 @@ def mlflow_payload(state: CausalGraphState) -> dict:
         params["window_hi"] = str(window.get("hi"))
 
     metrics: dict[str, float] = {}
-    for key in ("ate", "p_value", "max_smd", "n_used"):
+    for key in ("ate", "p_value", "overlap", "n_used"):
         if _is_number(stats.get(key)):
             metrics[key] = float(stats[key])
     if isinstance(stats.get("is_significant"), bool):
@@ -135,8 +135,6 @@ def mlflow_payload(state: CausalGraphState) -> dict:
         "status": state.get("current_status", "unknown"),
         "method": str(stats.get("method", "n/a")),
     }
-    if isinstance(stats.get("balanced"), bool):
-        tags["balanced"] = str(stats["balanced"])
 
     artifacts: dict[str, str] = {}
     if state.get("sql_query"):

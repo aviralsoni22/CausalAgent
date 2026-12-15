@@ -157,7 +157,7 @@ class _HostileSandbox:
          "stderr": f"Error in contrasts: level '{REGION}' / '{TIER}' / {AMOUNT}"},
         {"success": True, "stderr": "", "returncode": 0, "stdout": json.dumps({
             "p_value": 0.01, "ate": 1.0, "std_error": 0.1, "outcome_sd": 1.0,
-            "method": f"{REGION} {TIER} {AMOUNT}", "n_used": 10, "max_smd": None, "overlap": None})},
+            "method": f"{REGION} {TIER} {AMOUNT}", "n_used": 10, "overlap": None})},
     ],
     ids=["data_in_stderr", "data_in_result_field"],
 )

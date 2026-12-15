@@ -1,8 +1,8 @@
 """Verify the R sandbox executes a real script end to end (no LLM needed).
 
 Writes a small CSV with a known treatment effect, then POSTs a hand-written R
-script (lm + MatchIt) plus the CSV content to the sandbox /execute endpoint and
-prints the JSON it returns. Proves: inline data transport, Rscript, MatchIt, and
+script (lm) plus the CSV content to the sandbox /execute endpoint and
+prints the JSON it returns. Proves: inline data transport, Rscript, and
 the executor's HTTP contract all work -- the entire non-LLM half of the pipeline.
 
 Run (with the stack up):

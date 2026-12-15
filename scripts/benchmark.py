@@ -10,6 +10,7 @@ The data copies the shape of the shop data: a yes/no treatment, an order-value
 outcome, and two confounders (a number like age, a category like region) that
 push BOTH who gets treated and how much they spend. "naive bias" is what a plain
 difference in means would get wrong, to show how much confounding there is to remove.
+The gate judges the average AND each kind of data on its own.
 
     uv run python -m scripts.benchmark            # full grid
     uv run python -m scripts.benchmark --reps 2   # faster, noisier
@@ -38,10 +39,12 @@ from app.core.graph import initial_state
 from app.core.observability import log_eval_run
 
 EFFECTS = (0.0, 2.0, 5.0, 14.0)  # true effect in USD; 0 = placebo (no effect)
-SIZES = (300, 1000, 3000)        # orders per dataset
+SIZES = (300, 1000, 3000, 30000)  # orders per dataset; a wrong model shape looks fine
+                                  # on few rows and gets worse with more
 CONFOUNDING = (0.5, 1.5)         # how strongly the confounders drive who is treated
-SHAPES = ("straight", "curved")  # curved: older customers spend disproportionately more,
-                                 # which a straight-line adjustment can't fully capture
+# How age moves spending. curved: older customers spend disproportionately more;
+# wavy: it rises and falls again. A straight-line adjustment can't capture either.
+SHAPES = ("straight", "curved", "wavy")
 NOISE_SD = 15.0                  # order-to-order spread in USD
 REGION_SHIFT = {"NA": 0.6, "EU": 0.2, "APAC": -0.2, "LATAM": -0.6}
 
@@ -54,6 +57,9 @@ TARGETS = {
     "power": (">=", 0.80),          # effect detected, for effects >= 5 USD
     "failed_runs": ("<=", 0),       # sandbox or output-check failures
 }
+# Also required of EVERY shape x confounding group, so one bad kind of data can't hide
+# behind the average. Looser: a group has few datasets (20 placebos at --reps 5).
+GROUP_TARGETS = {"coverage": (">=", 0.85), "type1": ("<=", 0.15)}
 
 
 def simulate(n: int, effect: float, strength: float, shape: str,
@@ -66,6 +72,8 @@ def simulate(n: int, effect: float, strength: float, shape: str,
     spend = 60 + 8 * age + 10 * shift + effect * treated + rng.normal(0, NOISE_SD, n)
     if shape == "curved":
         spend += 6 * np.maximum(age, 0) ** 2
+    elif shape == "wavy":
+        spend += 8 * np.sin(2 * age)
     return pd.DataFrame(
         {"treated": treated, "spend": spend.round(2), "age": age.round(3), "region": region}
     )
@@ -102,15 +110,24 @@ def metrics(runs: pd.DataFrame) -> dict:
     }
 
 
-def gate(result: dict) -> list[str]:
+def gate(result: dict, targets: dict = TARGETS) -> list[str]:
     """Targets missed, as readable lines (empty = pass)."""
     missed = []
-    for name, (op, target) in TARGETS.items():
+    for name, (op, target) in targets.items():
         value = result[name]
         ok = value >= target if op == ">=" else value <= target
         if not ok:
             missed.append(f"{name} = {value:.3f}, target {op} {target}")
     return missed
+
+
+def group_gate(runs: pd.DataFrame) -> list[str]:
+    """Targets missed by any single shape x confounding group."""
+    return [
+        f"{shape}, confounding {strength}: {line}"
+        for (shape, strength), grp in runs.groupby(["shape", "strength"])
+        for line in gate(metrics(grp), GROUP_TARGETS)
+    ]
 
 
 def main() -> int:
@@ -151,9 +168,9 @@ def main() -> int:
         print(f"{effect:>11.1f} | {len(grp):>4} | {m['bias']:>+6.2f} | {m['naive_bias']:>+10.2f} | "
               f"{m['coverage']:>8.0%} | {m['ci_width']:>8.2f} | {detected:.0%} ({label})")
 
-    for shape, grp in runs.groupby("shape"):
+    for (shape, strength), grp in runs.groupby(["shape", "strength"]):
         m = metrics(grp)
-        print(f"{shape:>11} | {len(grp):>4} | {m['bias']:>+6.2f} | {m['naive_bias']:>+10.2f} | "
+        print(f"{shape + ' ' + str(strength):>12} | {len(grp):>4} | {m['bias']:>+6.2f} | {m['naive_bias']:>+10.2f} | "
               f"{m['coverage']:>8.0%} | {m['ci_width']:>8.2f} | type I {m['type1']:.0%}")
 
     result = {**metrics(runs), "failed_runs": failed, "inconclusive_rate": inconclusive / len(cells)}
@@ -168,7 +185,7 @@ def main() -> int:
                     result):
         print("Logged to MLflow.")
 
-    missed = gate(result)
+    missed = gate(result) + group_gate(runs)
     print("\nGate:", "PASS" if not missed else "FAIL\n  " + "\n  ".join(missed))
     return 1 if (args.gate and missed) else 0
 

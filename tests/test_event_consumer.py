@@ -15,7 +15,6 @@ from sqlalchemy import text
 
 from app.core.db import get_engine
 from app.events.consumer import (
-    ensure_ingest_state,
     ingest_event,
     parse_event,
     trigger_due,
@@ -77,7 +76,6 @@ def _event(n: int) -> OrderEvent:
 def clean_ingest_range():
     engine = get_engine()
     with engine.begin() as conn:
-        ensure_ingest_state(conn)
         row = conn.execute(
             text("SELECT ingested, triggers_fired, window_lo FROM ingest_state")
         ).first()

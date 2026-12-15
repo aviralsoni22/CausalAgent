@@ -2,8 +2,8 @@
 
 Sandbox output is untrusted (FIX_PLAN §3.2): anything that isn't exactly the
 estimator's JSON, with the right types and ranges, is discarded and the raw
-stdout is cleared. Also pins the significance rule, the three-way balance state
-(None = N/A when no matching ran) and the overlap gate. No sandbox, DB or AI.
+stdout is cleared. Also pins the significance rule and the overlap gate. No
+sandbox, DB or AI.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ CANARY = "CANARY_jane_doe_31337"
 
 _GOOD = {
     "p_value": 0.01, "ate": 14.0, "std_error": 1.2, "outcome_sd": 20.0,
-    "method": "covariate_adjusted_lm", "n_used": 3000, "max_smd": None, "overlap": 0.97,
+    "method": "covariate_adjusted_lm", "n_used": 3000, "overlap": 0.97,
 }
 
 
@@ -40,20 +40,14 @@ def test_significance_rule():
     assert _ok(p_value=0.05)["is_significant"] is True  # boundary counts (<=)
 
 
-def test_balance_three_way():
-    assert _ok(method="psm_matchit_lm", max_smd=0.04)["balanced"] is True
-    assert _ok(method="psm_matchit_lm", max_smd=0.18)["balanced"] is False
-    assert _ok(max_smd=None)["balanced"] is None  # no matching: N/A, not False
-
-
 def test_earlier_stdout_lines_are_ignored():
-    out = _run("Loading required package: MatchIt\n" + json.dumps(_GOOD) + "\n")
+    out = _run("Loading required package: stats\n" + json.dumps(_GOOD) + "\n")
     assert out["current_status"] == "evaluated"
 
 
 def test_no_adjustment_is_flagged_by_code():
     """Cross-check: 0 confounders gave +18.3 for a true +14. Never 'completed'."""
-    stats = _ok(method="unadjusted_lm", max_smd=None, overlap=None)
+    stats = _ok(method="unadjusted_lm", overlap=None)
     assert any("no confounders" in i for i in stats["quality_issues"])
 
 

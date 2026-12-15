@@ -21,7 +21,7 @@ crosses the perimeter to Anthropic is narrow and inventoried:
 | Agent | Sent to the model | Never sent |
 |---|---|---|
 | `sql_agent` | An **allow-list of column names** with short descriptions, the user's NL question, a code-written prior-error message | Any row values, table names, ids, credentials |
-| `reviewer` | NL question, the deterministic **interpretation** line, the **statistical outputs** (ATE, p-value, method, n, SMD, E-value, overlap) | Any row values |
+| `reviewer` | NL question, the deterministic **interpretation** line, the **statistical outputs** (ATE, p-value, method, n, E-value, overlap) | Any row values |
 
 Never crosses the boundary, by construction: **raw customer rows, PII values, DB
 credentials, API keys.** The rows flow only DB→CSV→sandbox (plain Python), and the
@@ -117,13 +117,18 @@ boxed so a hijack can't escalate:
 - **Ingress access control — closes the prior open finding.** The HTTP front door
   (`/analyze`, `/status`) requires an `X-API-Key` matched against `INGRESS_API_KEYS`
   and applies a per-caller fixed-window rate limit (`app/core/security.py`),
-  bounding who can spend the real-money LLM + R budget. It is **open by default**
+  counted in Redis so every API process and replica shares one budget. It bounds
+  who can spend the real-money LLM + R budget. `/status` checks cost nothing and have
+  their own, higher limit, so waiting for an answer never uses up questions. It is **open by default**
   (empty key set → a logged startup warning) so local dev, the test suite, and the
-  smoke path stay green; any exposed deployment locks down via one env var. The
-  limiter is in-process/per-worker (Redis-backed noted-not-built for multi-replica);
-  the `/sim` storefront gets rate-limiting only (keyless browser use) and `/health`
-  stays open for probes. Set `INGRESS_API_KEYS` **before** exposing the service —
-  in open mode the limiter keys on the unvalidated header, so auth is the real gate.
+  smoke path stay green; any exposed deployment locks down via one env var. Docker
+  Compose publishes the port on this machine only (loopback). The
+  limiter **fails closed**: with Redis down, requests get a 503. API keys are stored
+  in Redis only as a hash. The `/sim` storefront has the same two guards;
+  `/health` and the API docs page stay open. Set `INGRESS_API_KEYS` **before**
+  exposing the service: in open mode the limiter can only tell callers apart by IP
+  address, so auth is the real gate. Running uvicorn directly (not through Docker)?
+  Add `--no-proxy-headers`, or a local caller can fake its address and dodge the limit.
 
 No high-impact irreversible actions exist (no send/pay/delete/external write), so
 no human-confirmation gate is required today. The event-driven auto-trigger fires
@@ -132,8 +137,9 @@ autonomous path.
 
 - **Demo `/sim` routes are off by default.** The fake-storefront routes
   (`app/sim/routes.py`: `POST /sim/emit`, `GET /sim/truth`, `GET /sim/`) are
-  unauthenticated and state-changing (publish synthetic events, grow the mart), so
-  they are mounted only when `ENABLE_SIM_ROUTES` is explicitly set — secure by
+  state-changing (publish synthetic events, grow the mart, and every 500 events start
+  a paid analysis). They follow the same rule as the API: keyless while no key is
+  configured, key required once one is. They are mounted only when `ENABLE_SIM_ROUTES` is explicitly set — secure by
   default, enabled by the local compose stack. They emit only synthetic data and
   must never be exposed in a deployment handling real data.
 
@@ -154,9 +160,8 @@ autonomous path.
   into a meaningless analysis. The SQL agent flags `answerable=false`; the graph
   routes `declined → END` (not a failure/retry). A pinned spec never declines.
 - **Sensitivity to unobserved confounding.** Every estimate carries an **E-value**
-  (`app/core/sensitivity.py`, computed deterministically in Python — not in the
-  LLM-written R) and, on the matched path, a propensity **overlap** (positivity)
-  fraction. The narrative states how strong an unmeasured confounder would have to
+  (`app/core/sensitivity.py`, computed deterministically in Python, not in R),
+  and every adjusted estimate a propensity **overlap** (positivity) fraction. The narrative states how strong an unmeasured confounder would have to
   be to overturn the result — making the core untestable assumption explicit
   rather than hidden.
 - **Failure is honest and actionable**, mapped to a next step; a permanent

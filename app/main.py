@@ -16,7 +16,7 @@ from fastapi import Depends, FastAPI
 from pydantic import BaseModel, Field, field_validator
 
 from app.core import config, datasets
-from app.core.security import rate_limit, require_api_key
+from app.core.security import rate_limit, require_api_key, status_rate_limit
 from app.models.schemas import AnalysisSpec
 from app.worker import celery_app, run_causal_analysis
 
@@ -26,7 +26,8 @@ app = FastAPI(title="CausalAgent Ingress", version="1.0.0")
 
 # The analysis endpoints carry both guards: authenticate first, then rate-limit
 # (a rejected caller shouldn't consume budget). /health stays open for probes.
-_GUARDED = [Depends(require_api_key), Depends(rate_limit)] 
+_GUARDED = [Depends(require_api_key), Depends(rate_limit)]
+_GUARDED_STATUS = [Depends(require_api_key), Depends(status_rate_limit)]
 
 if not config.INGRESS_API_KEYS:
     logger.warning(
@@ -36,12 +37,13 @@ if not config.INGRESS_API_KEYS:
 
 # Fake-storefront demo surface (/sim/emit, /sim/truth, /sim/). State-changing and
 # meant for keyless local browser use, so it is mounted only when explicitly
-# enabled — never in an exposed deployment. It still gets rate-limiting (but not
-# the API key, which would break its own storefront page).
+# enabled — never in an exposed deployment. Same guards as the rest: /sim/emit can
+# trigger paid analyses, so once a key is configured it needs the key too (which
+# switches off the storefront page, as a browser cannot send one).
 if config.ENABLE_SIM_ROUTES:
     from app.sim.routes import router as sim_router
 
-    app.include_router(sim_router, dependencies=[Depends(rate_limit)])
+    app.include_router(sim_router, dependencies=_GUARDED)
 
 
 class AnalyzeRequest(BaseModel):
@@ -98,7 +100,7 @@ def analyze(req: AnalyzeRequest) -> AnalyzeResponse:
     return AnalyzeResponse(task_id=task_id, status="queued")
 
 
-@app.get("/status/{task_id}", response_model=StatusResponse, dependencies=_GUARDED)
+@app.get("/status/{task_id}", response_model=StatusResponse, dependencies=_GUARDED_STATUS)
 def status(task_id: str) -> StatusResponse:
     async_result = AsyncResult(task_id, app=celery_app)
     result = async_result.result if async_result.successful() else None

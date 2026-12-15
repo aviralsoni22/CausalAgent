@@ -45,7 +45,7 @@ def tracing_enabled() -> bool:
 # Env-gated and OFF by default, like tracing. Where LangSmith captures the LLM
 # *calls*, MLflow records the *result of each causal analysis* as a comparable
 # experiment run (params: treatment/outcome/confounders/method; metrics: ate,
-# p_value, max_smd; artifacts: the SQL and R script). Its non-redundant value
+# p_value, overlap; artifacts: the SQL and R script). Its non-redundant value
 # over the analysis_runs audit table is cross-run comparison/trending — e.g.
 # watching the ATE drift as new clickstream data arrives. The default tracking
 # URI is a local file store; point it at a remote MLflow server via env in
@@ -158,6 +158,9 @@ INGRESS_API_KEYS: set[str] = {
 INGRESS_API_KEY: str = os.environ.get("INGRESS_API_KEY", "")
 # Per-caller request budget (keyed by API key, else client IP). <=0 disables.
 RATE_LIMIT_REQUESTS: int = int(os.environ.get("RATE_LIMIT_REQUESTS", "30"))
+# /status checks have their own budget: they cost nothing, and one waiting question
+# makes 30 a minute (BOT_POLL_INTERVAL_S). 900 = all 30 allowed questions waiting.
+RATE_LIMIT_STATUS_REQUESTS: int = int(os.environ.get("RATE_LIMIT_STATUS_REQUESTS", "900"))
 RATE_LIMIT_WINDOW_S: int = int(os.environ.get("RATE_LIMIT_WINDOW_S", "60"))
 
 
